@@ -1,6 +1,7 @@
 package com.example.workspace.security;
 
-import com.example.workspace.exception.ApiException;
+import com.example.workspace.ai.exception.ApiException;
+import com.example.workspace.ai.security.JwtService;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
