@@ -9,7 +9,7 @@
 		<relativePath/> <!-- lookup parent from repository -->
 	</parent>
 	<groupId>com.example</groupId>
-	<artifactId>workspace-backend</artifactId>
+	<artifactId>workspace-ai</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
 	<name/>
 	<description/>
