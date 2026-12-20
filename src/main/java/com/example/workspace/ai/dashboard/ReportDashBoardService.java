@@ -1,21 +1,14 @@
 package com.example.workspace.ai.dashboard;
 
 import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import java.io.BufferedWriter;
-import java.io.IOException;
-import java.io.OutputStreamWriter;
-import java.nio.charset.StandardCharsets;
+
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.*;
-import java.util.stream.Collectors;
 
 @Service
 public class ReportDashBoardService {
@@ -132,7 +125,7 @@ public class ReportDashBoardService {
             data.put("billType", repo.getBillTypeBillsData(sanDept, execDept, scheme, fundType, ddo, hoa, from, to, applyFilters, filters.getApplyAggDate(), filters.getAggFromDate(), filters.getAggToDate(), filters.getVendorCode(), billType));
             data.put("ddoData", repo.getDDOBillsData(sanDept, execDept, scheme, fundType, ddo, hoa, from, to, applyFilters, filters.getApplyAggDate(), filters.getAggFromDate(), filters.getAggToDate(), filters.getVendorCode(), billType));
             data.put("hoaData", repo.getHoaBillsData(sanDept, execDept, scheme, fundType, ddo, hoa, from, to, applyFilters, filters.getApplyAggDate(), filters.getAggFromDate(), filters.getAggToDate(), filters.getVendorCode(), billType));
-            data.put("budgetExpenditure", repo.getBudgetVsExpenditure(sanDept, hoa, from, to));
+//            data.put("budgetExpenditure", repo.getBudgetVsExpenditure(sanDept, hoa, from, to));
             data.put("amountSlabReport", repo.getAmountWiseSlabReport(sanDept, execDept, scheme, fundType, ddo, hoa, from, to, applyFilters, filters.getApplyAggDate(), filters.getAggFromDate(), filters.getAggToDate(), filters.getVendorCode(), billType));
             return data;
 
