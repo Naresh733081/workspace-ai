@@ -214,7 +214,7 @@ public class AiAssistantService {
     private String resolveIntent(String modelIntent, String question) {
         String text = question == null ? "" : question.toLowerCase();
         boolean asksForRows = text.matches(".*\\b(fetch|show|list|display)\\b.*\\bbills?\\b.*");
-        boolean asksForAnalysis = text.matches(".*\\b(count|how many|total|sum|amount|average|group|distribution|breakdown|compare|highest|lowest|by each|wise|month|monthly|chart|pie|bar|line|trend|status)\\b.*");
+        boolean asksForAnalysis = text.matches(".*\\b(count|how many|total|sum|amount|average|group|distribution|breakdown|compare|highest|lowest|top|rank|by each|wise|month|monthly|chart|pie|bar|line|trend|status|department)\\b.*");
         if (asksForRows && !asksForAnalysis) return "BILL_DETAILS";
         return modelIntent == null ? "SUMMARY" : modelIntent.toUpperCase();
     }
@@ -251,6 +251,7 @@ public class AiAssistantService {
         if (text.matches(".*\\bddo\\b.*")) return List.of("DDO");
         if (text.matches(".*\\bsanction\\s+department\\b.*|.*\\bsanction\\s+dept\\b.*")) return List.of("SANCTION_DEPARTMENT");
         if (text.matches(".*\\b(execution|executing)\\s+department\\b.*|.*\\b(exec|execution)\\s+dept\\b.*")) return List.of("EXECUTING_DEPARTMENT");
+        if (text.matches(".*\\b(top|highest|rank|execution department|executing department|exec dept)\\b.*")) return List.of("EXECUTING_DEPARTMENT");
         if (text.matches(".*\\bdistrict\\b.*")) return List.of("DISTRICT");
         return modelGroupBy.stream().limit(2).toList();
     }
@@ -259,6 +260,7 @@ public class AiAssistantService {
         if (text.matches(".*\\bpie\\s*chart?\\b.*")) return "PIE_CHART";
         if (text.matches(".*\\bbar\\s*chart?\\b.*")) return "BAR_CHART";
         if (text.matches(".*\\b(line\\s*chart|trend)\\b.*")) return "LINE_CHART";
+        if (text.matches(".*\\b(top|highest|rank|ranking)\\b.*") && !groupBy.isEmpty()) return "BAR_CHART";
         if (modelResponseType != null && !modelResponseType.isBlank()) return modelResponseType;
         return groupBy.isEmpty() ? "SUMMARY" : "BAR_CHART";
     }
@@ -267,7 +269,8 @@ public class AiAssistantService {
     private String validDateOrNull(String value) { try { return value == null || value.isBlank() ? null : LocalDate.parse(value).toString(); } catch (Exception ex) { return null; } }
     private String validAmountOrNull(String value) { try { return value == null || value.isBlank() ? null : new BigDecimal(value).toPlainString(); } catch (Exception ex) { return null; } }
     private String dimensionValue(String value, String dimension) {
-        if (value == null || value.isBlank() || dimension.equalsIgnoreCase(value.trim()) || isModelPlaceholder(value)) return null;
+        if (value == null || value.isBlank() || dimension.equalsIgnoreCase(value.trim()) || isModelPlaceholder(value)
+                || value.matches("(?i)^(top|highest|lowest|all|each|every|wise|by|group|groups|department)$")) return null;
         return value;
     }
 
