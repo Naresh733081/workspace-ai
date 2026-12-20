@@ -57,6 +57,10 @@ public class SecurityConfig {
                         // must stay open — these ARE how you obtain the
                         // credentials/token needed for everything else
                         .requestMatchers("/api/auth/register", "/api/auth/login", "/api/auth/refresh").permitAll()
+                        // Public local dashboard and AI assistant endpoints.//todo remove from public urls
+                        .requestMatchers(
+                                "/ai/**",
+                                "/dashboard/**").permitAll()
                         // health must be reachable without a token, since platform probes have none
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
                         // second lock: even if someone later adds "env" to the exposure

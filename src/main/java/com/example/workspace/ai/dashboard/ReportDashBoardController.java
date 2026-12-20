@@ -3,15 +3,13 @@ package com.example.workspace.ai.dashboard;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
 
 @RestController
+@RequestMapping("/dashboard")
 public class ReportDashBoardController {
     @Autowired
     private ReportDashBoardService DashBoardService;
@@ -51,7 +49,7 @@ public class ReportDashBoardController {
         return DashBoardService.getAllFilters(request);
     }
 
-    @PostMapping("/dashBoard/data")
+    @PostMapping("/data")
     public BillsDataProjection getDashBoardData(@RequestBody FiltersDTO filters, HttpServletRequest request) {
         return DashBoardService.getDashBoardData(filters,request);
     }

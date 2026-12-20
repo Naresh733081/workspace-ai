@@ -56,7 +56,9 @@ public class CorsConfig {
         return buildSource(
                 List.of(
                         "http://localhost:3000",
-                        "http://localhost:5173"
+                        "http://127.0.0.1:3000",
+                        "http://localhost:5173",
+                        "http://127.0.0.1:5173"
                 )
         );
     }
@@ -195,8 +197,9 @@ public class CorsConfig {
         config.setAllowedHeaders(
                 List.of(
                         "Authorization",
-                        "Content-Type"
-                )
+                        "Content-Type",
+                        "Accept",
+                        "Origin" )
         );
 
 
@@ -281,7 +284,7 @@ public class CorsConfig {
          * The source looks at the request path and finds the
          * configuration registered for that path.
          */
-        source.registerCorsConfiguration("/api/**", config);
+        source.registerCorsConfiguration("/**", config);
 
         return source;
     }
