@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,6 +23,12 @@ import java.util.UUID;
 
 @Service
 public class AiAssistantService {
+    private static final Logger log = LoggerFactory.getLogger(AiAssistantService.class);
+    /**
+     * Dedicated logger routed to its own file (see logback-spring.xml).
+     */
+    private static final Logger trace = LoggerFactory.getLogger("ai.trace");
+
     private static final int DEFAULT_PAGE_SIZE = 20;
     private static final int MAX_PAGE_SIZE = 100;
     private static final String SYSTEM_PROMPT = """
@@ -64,36 +73,89 @@ public class AiAssistantService {
         this.objectMapper = objectMapper;
     }
 
+    // Real chat flow
     @Transactional(readOnly = true)
     public AiResponse answer(AiChatRequest request, HttpServletRequest httpRequest) {
         String conversationId = request.conversationId() == null || request.conversationId().isBlank()
                 ? UUID.randomUUID().toString() : request.conversationId();
-        String previousState = request.queryState() == null ? "{}" : request.queryState();
-        JsonNode rawPlan = ollamaClient.interpret(SYSTEM_PROMPT,
-                "previousQueryState=" + previousState + "\nlatestQuestion=" + request.question(), "{}");
-        System.out.println("RAW-PLAN START");
-        System.out.println(rawPlan);
-        System.out.println("RAW-PLAN END");
-        AiQueryPlan plan = parsePlan(rawPlan);
-        System.out.println("AI-QUERY-PLAN START");
-        System.out.println(rawPlan);
-        System.out.println("AI-QUERY-PLAN END");
-        List<String> warnings = new ArrayList<>();
-
-        if (plan.needsClarification() || "CLARIFICATION".equalsIgnoreCase(plan.intent())) {
-            return clarification(conversationId, plan.clarificationQuestion(), plan, warnings);
-        }
-        if ("UNSUPPORTED".equalsIgnoreCase(plan.intent()) || !"BILL".equalsIgnoreCase(plan.entity())) {
-            return clarification(conversationId, "I can currently answer questions about current financial-year Works Bills only.", plan, warnings);
-        }
-
-        AiQueryPlan safePlan = validateAndComplete(plan, request.question(), warnings);
+        MDC.put("conv", conversationId);
         try {
-            return execute(conversationId, safePlan, warnings);
-        } catch (DataAccessException ex) {
-            throw new AiIntegrationException("Unable to retrieve Works Bills data", ex);
+            String previousState = request.queryState() == null ? "{}" : request.queryState();
+            JsonNode rawPlan = ollamaClient.interpret(SYSTEM_PROMPT,
+                    "previousQueryState=" + previousState + "\nlatestQuestion=" + request.question(), "{}");
+            trace.debug("question='{}' rawPlan={}", request.question(), rawPlan);
+            AiQueryPlan plan = parsePlan(rawPlan);
+            trace.debug("parsedPlan={}", plan);
+            List<String> warnings = new ArrayList<>();
+
+            if (plan.needsClarification() || "CLARIFICATION".equalsIgnoreCase(plan.intent())) {
+                return clarification(conversationId, plan.clarificationQuestion(), plan, warnings);
+            }
+            if ("UNSUPPORTED".equalsIgnoreCase(plan.intent()) || !"BILL".equalsIgnoreCase(plan.entity())) {
+                return clarification(conversationId, "I can currently answer questions about current financial-year Works Bills only.", plan, warnings);
+            }
+
+            AiQueryPlan safePlan = validateAndComplete(plan, request.question(), warnings);
+            trace.debug("finalPlan={} warnings={}", safePlan, warnings);
+            try {
+                return execute(conversationId, safePlan, warnings);
+            } catch (DataAccessException ex) {
+                throw new AiIntegrationException("Unable to retrieve Works Bills data", ex);
+            }
+        } finally {
+            MDC.remove("conv");
         }
     }
+
+    //Test flow: plan + SQL, no execution
+
+    /**
+     * Runs the same pipeline as {@link #answer} (LLM -> parse -> validate -> build SQL)
+     * but never executes any SQL. Used by the evaluation harness.
+     */
+    public AiPlanTrace trace(String question, String previousState) {
+        List<String> warnings = new ArrayList<>();
+        JsonNode raw = null;
+        AiQueryPlan parsed = null;
+        long llmMs = 0;
+        try {
+            String state = previousState == null || previousState.isBlank() ? "{}" : previousState;
+            long t0 = System.nanoTime();
+            raw = ollamaClient.interpret(SYSTEM_PROMPT,
+                    "previousQueryState=" + state + "\nlatestQuestion=" + question, "{}");
+            llmMs = (System.nanoTime() - t0) / 1_000_000;
+            parsed = parsePlan(raw);
+
+            if (parsed.needsClarification() || "CLARIFICATION".equalsIgnoreCase(parsed.intent())) {
+                return new AiPlanTrace("CLARIFICATION", raw, parsed, parsed, warnings, List.of(), llmMs, null);
+            }
+            if ("UNSUPPORTED".equalsIgnoreCase(parsed.intent()) || !"BILL".equalsIgnoreCase(parsed.entity())) {
+                return new AiPlanTrace("UNSUPPORTED", raw, parsed, parsed, warnings, List.of(), llmMs, null);
+            }
+
+            AiQueryPlan safe = validateAndComplete(parsed, question, warnings);
+            return new AiPlanTrace("EXECUTE", raw, parsed, safe, warnings, buildSql(safe), llmMs, null);
+        } catch (Exception ex) {
+            log.warn("trace failed question='{}'", question, ex);
+            return new AiPlanTrace("ERROR", raw, parsed, null, warnings, List.of(), llmMs, ex.getMessage());
+        }
+    }
+
+    private List<AiBillRepository.SqlSpec> buildSql(AiQueryPlan plan) {
+        AiResponseType type = responseType(plan);
+        if ("BILL_DETAILS".equalsIgnoreCase(plan.intent()) || type == AiResponseType.DETAIL || type == AiResponseType.TABLE) {
+            return List.of(
+                    billRepository.detailsSpec(plan, normalizedPage(plan.page()), normalizedPageSize(plan.pageSize())),
+                    billRepository.countSpec(plan));
+        }
+        return List.of("COMPARE".equalsIgnoreCase(plan.intent())
+                ? billRepository.compareSpec(plan)
+                : billRepository.aggregateSpec(plan));
+    }
+
+    // ------------------------------------------------------------------
+    // Execution
+    // ------------------------------------------------------------------
 
     private AiResponse execute(String conversationId, AiQueryPlan plan, List<String> warnings) {
         AiResponseType type = responseType(plan);
@@ -110,6 +172,10 @@ public class AiAssistantService {
         List<Map<String, Object>> rows = "COMPARE".equalsIgnoreCase(plan.intent()) ? billRepository.compareStatuses(plan) : billRepository.aggregate(plan);
         return new AiResponse(conversationId, type, title(plan, type), rows.isEmpty() ? "No bills matched your query." : "Values are calculated from PostgreSQL Works Bills data.", rows, summarize(rows), null, metadata, warnings, true);
     }
+
+    // ------------------------------------------------------------------
+    // Plan parsing / normalising
+    // ------------------------------------------------------------------
 
     private AiQueryPlan parsePlan(JsonNode rawPlan) {
         try {
@@ -146,6 +212,10 @@ public class AiAssistantService {
             }
         }
     }
+
+    // ------------------------------------------------------------------
+    // Rule layer (unchanged behaviour)
+    // ------------------------------------------------------------------
 
     private AiQueryPlan validateAndComplete(AiQueryPlan input, String question, List<String> warnings) {
         LocalDate today = LocalDate.now();
@@ -197,12 +267,19 @@ public class AiAssistantService {
         return new AiQueryPlan(effectiveIntent, "BILL", input.identifiers(), safeFilters, safeList(input.metrics()), effectiveGroupBy, safeSort(input.sort()), normalizedPage(input.page()), pageSize, responseType, input.needsClarification(), input.clarificationQuestion());
     }
 
-    private AiQueryPlan.Filters emptyFilters() { return new AiQueryPlan.Filters(List.of(), null, null, null, null, null, null, null, null, null, null, null, null, null, null, null); }
-    private List<String> safeStatuses(List<String> values) { return safeList(values).stream().map(String::toUpperCase).filter(v -> List.of("GENERATED", "INPROCESS", "APPROVED", "PAID", "UNPAID", "WFC", "PENDING").contains(v)).toList(); }
+    private AiQueryPlan.Filters emptyFilters() {
+        return new AiQueryPlan.Filters(List.of(), null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+    }
+
+    private List<String> safeStatuses(List<String> values) {
+        return safeList(values).stream().map(String::toUpperCase).filter(v -> List.of("GENERATED", "INPROCESS", "APPROVED", "PAID", "UNPAID", "WFC", "PENDING").contains(v)).toList();
+    }
+
     private List<String> resolveStatuses(String question, List<String> modelStatuses) {
         String text = question == null ? "" : question.toLowerCase();
         if (text.matches(".*\\b(pending|unpaid|not paid|waiting for payment|wfc)\\b.*")) return List.of("UNPAID");
-        if (text.matches(".*\\bpaid\\b.*") && !text.matches(".*\\bunpaid\\b.*|.*\\bnot paid\\b.*")) return List.of("PAID");
+        if (text.matches(".*\\bpaid\\b.*") && !text.matches(".*\\bunpaid\\b.*|.*\\bnot paid\\b.*"))
+            return List.of("PAID");
         if (text.matches(".*\\b(in process|inprocess)\\b.*")) return List.of("INPROCESS");
         if (text.matches(".*\\bapproved\\b.*")) return List.of("APPROVED");
         if (text.matches(".*\\bgenerated\\b.*")) return List.of("GENERATED");
@@ -237,8 +314,13 @@ public class AiAssistantService {
         return null;
     }
 
-    private record DateRange(String from, String to) { }
-    private List<String> safeGroups(List<String> values) { return safeList(values).stream().map(String::toUpperCase).filter(v -> List.of("MONTH", "DISTRICT", "DDO", "EXECUTING_DEPARTMENT", "SANCTION_DEPARTMENT", "SCHEME", "FUND_TYPE", "BILL_TYPE", "HOA", "STATUS").contains(v)).distinct().limit(2).toList(); }
+    private record DateRange(String from, String to) {
+    }
+
+    private List<String> safeGroups(List<String> values) {
+        return safeList(values).stream().map(String::toUpperCase).filter(v -> List.of("MONTH", "DISTRICT", "DDO", "EXECUTING_DEPARTMENT", "SANCTION_DEPARTMENT", "SCHEME", "FUND_TYPE", "BILL_TYPE", "HOA", "STATUS").contains(v)).distinct().limit(2).toList();
+    }
+
     private List<String> resolveGroupBy(String question, List<String> modelGroupBy) {
         String text = question == null ? "" : question.toLowerCase().replaceAll("[^a-z0-9]+", " ").trim();
         // The small local model occasionally defaults to DISTRICT. These are
@@ -249,12 +331,16 @@ public class AiAssistantService {
         if (asksMonth) return List.of("MONTH");
         if (asksStatus) return List.of("STATUS");
         if (text.matches(".*\\bddo\\b.*")) return List.of("DDO");
-        if (text.matches(".*\\bsanction\\s+department\\b.*|.*\\bsanction\\s+dept\\b.*")) return List.of("SANCTION_DEPARTMENT");
-        if (text.matches(".*\\b(execution|executing)\\s+department\\b.*|.*\\b(exec|execution)\\s+dept\\b.*")) return List.of("EXECUTING_DEPARTMENT");
-        if (text.matches(".*\\b(top|highest|rank|execution department|executing department|exec dept)\\b.*")) return List.of("EXECUTING_DEPARTMENT");
+        if (text.matches(".*\\bsanction\\s+department\\b.*|.*\\bsanction\\s+dept\\b.*"))
+            return List.of("SANCTION_DEPARTMENT");
+        if (text.matches(".*\\b(execution|executing)\\s+department\\b.*|.*\\b(exec|execution)\\s+dept\\b.*"))
+            return List.of("EXECUTING_DEPARTMENT");
+        if (text.matches(".*\\b(top|highest|rank|execution department|executing department|exec dept)\\b.*"))
+            return List.of("EXECUTING_DEPARTMENT");
         if (text.matches(".*\\bdistrict\\b.*")) return List.of("DISTRICT");
         return modelGroupBy.stream().limit(2).toList();
     }
+
     private String resolveResponseType(String modelResponseType, String question, List<String> groupBy) {
         String text = question == null ? "" : question.toLowerCase();
         if (text.matches(".*\\bpie\\s*chart?\\b.*")) return "PIE_CHART";
@@ -264,23 +350,70 @@ public class AiAssistantService {
         if (modelResponseType != null && !modelResponseType.isBlank()) return modelResponseType;
         return groupBy.isEmpty() ? "SUMMARY" : "BAR_CHART";
     }
-    private List<String> safeList(List<String> values) { return values == null ? List.of() : values; }
-    private AiQueryPlan.Sort safeSort(AiQueryPlan.Sort sort) { return sort == null ? new AiQueryPlan.Sort("COUNT", "DESC") : new AiQueryPlan.Sort(sort.field() == null ? "COUNT" : sort.field().toUpperCase(), "ASC".equalsIgnoreCase(sort.direction()) ? "ASC" : "DESC"); }
-    private String validDateOrNull(String value) { try { return value == null || value.isBlank() ? null : LocalDate.parse(value).toString(); } catch (Exception ex) { return null; } }
-    private String validAmountOrNull(String value) { try { return value == null || value.isBlank() ? null : new BigDecimal(value).toPlainString(); } catch (Exception ex) { return null; } }
+
+    private List<String> safeList(List<String> values) {
+        return values == null ? List.of() : values;
+    }
+
+    private AiQueryPlan.Sort safeSort(AiQueryPlan.Sort sort) {
+        return sort == null ? new AiQueryPlan.Sort("COUNT", "DESC") : new AiQueryPlan.Sort(sort.field() == null ? "COUNT" : sort.field().toUpperCase(), "ASC".equalsIgnoreCase(sort.direction()) ? "ASC" : "DESC");
+    }
+
+    private String validDateOrNull(String value) {
+        try {
+            return value == null || value.isBlank() ? null : LocalDate.parse(value).toString();
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private String validAmountOrNull(String value) {
+        try {
+            return value == null || value.isBlank() ? null : new BigDecimal(value).toPlainString();
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
     private String dimensionValue(String value, String dimension) {
         if (value == null || value.isBlank() || dimension.equalsIgnoreCase(value.trim()) || isModelPlaceholder(value)
-                || value.matches("(?i)^(top|highest|lowest|all|each|every|wise|by|group|groups|department)$")) return null;
+                || value.matches("(?i)^(top|highest|lowest|all|each|every|wise|by|group|groups|department)$"))
+            return null;
         return value;
     }
 
     private boolean isModelPlaceholder(String value) {
         return value.matches("(?i)^(DISTRICT|DDO|EXEC_DEPT|EXECUTING_DEPARTMENT|SAN_DEPT|SANCTION_DEPARTMENT|SCHEME|FUND_TYPE|BILL_TYPE|HOA|VENDOR_CODE)_\\d+$");
     }
-    private int normalizedPage(Integer page) { return page == null ? 0 : Math.max(0, Math.min(page, 10000)); }
-    private int normalizedPageSize(Integer size) { return size == null ? DEFAULT_PAGE_SIZE : Math.max(1, Math.min(size, MAX_PAGE_SIZE)); }
-    private AiResponseType responseType(AiQueryPlan plan) { try { return AiResponseType.valueOf(plan.responseType() == null ? (plan.groupBy() == null || plan.groupBy().isEmpty() ? "SUMMARY" : "BAR_CHART") : plan.responseType().toUpperCase()); } catch (Exception ex) { return AiResponseType.SUMMARY; } }
-    private String title(AiQueryPlan plan, AiResponseType type) { return type == AiResponseType.BAR_CHART && plan.groupBy() != null && !plan.groupBy().isEmpty() ? "Works Bills by " + plan.groupBy().get(0) : "Works Bills Summary"; }
-    private Map<String, Object> summarize(List<Map<String, Object>> rows) { Map<String, Object> result = new LinkedHashMap<>(); result.put("groups", rows.size()); result.put("rows", rows); return result; }
-    private AiResponse clarification(String id, String message, AiQueryPlan plan, List<String> warnings) { return new AiResponse(id, AiResponseType.CLARIFICATION, "Clarification required", message == null || message.isBlank() ? "Please clarify your bill question." : message, null, Map.of(), null, new AiResponse.QueryMetadata(plan.intent(), plan.entity(), List.of(), List.of(), null, null), warnings, true); }
+
+    private int normalizedPage(Integer page) {
+        return page == null ? 0 : Math.max(0, Math.min(page, 10000));
+    }
+
+    private int normalizedPageSize(Integer size) {
+        return size == null ? DEFAULT_PAGE_SIZE : Math.max(1, Math.min(size, MAX_PAGE_SIZE));
+    }
+
+    private AiResponseType responseType(AiQueryPlan plan) {
+        try {
+            return AiResponseType.valueOf(plan.responseType() == null ? (plan.groupBy() == null || plan.groupBy().isEmpty() ? "SUMMARY" : "BAR_CHART") : plan.responseType().toUpperCase());
+        } catch (Exception ex) {
+            return AiResponseType.SUMMARY;
+        }
+    }
+
+    private String title(AiQueryPlan plan, AiResponseType type) {
+        return type == AiResponseType.BAR_CHART && plan.groupBy() != null && !plan.groupBy().isEmpty() ? "Works Bills by " + plan.groupBy().get(0) : "Works Bills Summary";
+    }
+
+    private Map<String, Object> summarize(List<Map<String, Object>> rows) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("groups", rows.size());
+        result.put("rows", rows);
+        return result;
+    }
+
+    private AiResponse clarification(String id, String message, AiQueryPlan plan, List<String> warnings) {
+        return new AiResponse(id, AiResponseType.CLARIFICATION, "Clarification required", message == null || message.isBlank() ? "Please clarify your bill question." : message, null, Map.of(), null, new AiResponse.QueryMetadata(plan.intent(), plan.entity(), List.of(), List.of(), null, null), warnings, true);
+    }
 }

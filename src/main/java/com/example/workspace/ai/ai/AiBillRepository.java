@@ -1,5 +1,7 @@
 package com.example.workspace.ai.ai;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -10,14 +12,51 @@ import java.util.Map;
 
 @Repository
 public class AiBillRepository {
+    private static final Logger log = LoggerFactory.getLogger(AiBillRepository.class);
     private static final int MAX_PAGE_SIZE = 100;
+
     private final NamedParameterJdbcTemplate jdbc;
+
+    /** A built (but not necessarily executed) SQL statement with its bind parameters. */
+    public record SqlSpec(String label, String sql, Map<String, Object> params) { }
 
     public AiBillRepository(NamedParameterJdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
 
+    // ------------------------------------------------------------------
+    // Execution (used by the real chat flow)
+    // ------------------------------------------------------------------
+
     public List<Map<String, Object>> findDetails(AiQueryPlan plan, int page, int pageSize) {
+        return run(detailsSpec(plan, page, pageSize));
+    }
+
+    public long count(AiQueryPlan plan) {
+        SqlSpec spec = countSpec(plan);
+        log.debug("sql label={} sql={} params={}", spec.label(), spec.sql(), spec.params());
+        Long count = jdbc.queryForObject(spec.sql(), new MapSqlParameterSource(spec.params()), Long.class);
+        return count == null ? 0 : count;
+    }
+
+    public List<Map<String, Object>> aggregate(AiQueryPlan plan) {
+        return run(aggregateSpec(plan));
+    }
+
+    public List<Map<String, Object>> compareStatuses(AiQueryPlan plan) {
+        return run(compareSpec(plan));
+    }
+
+    private List<Map<String, Object>> run(SqlSpec spec) {
+        log.debug("sql label={} sql={} params={}", spec.label(), spec.sql(), spec.params());
+        return jdbc.queryForList(spec.sql(), new MapSqlParameterSource(spec.params()));
+    }
+
+    // ------------------------------------------------------------------
+    // SQL builders (no execution - safe for the eval harness)
+    // ------------------------------------------------------------------
+
+    public SqlSpec detailsSpec(AiQueryPlan plan, int page, int pageSize) {
         StringBuilder sql = new StringBuilder("""
                 SELECT bill_seq_id AS \"billSeqId\", bill_no AS \"billNumber\", sap_bill_num AS \"sapBillNumber\",
                        bill_ddocode AS \"ddo\", bill_ddo_name AS \"ddoName\", dist_name AS \"district\",
@@ -36,26 +75,17 @@ public class AiBillRepository {
                 .append(direction(plan.sort())).append(" NULLS LAST, bill_seq_id DESC LIMIT :limit OFFSET :offset");
         params.addValue("limit", Math.min(pageSize, MAX_PAGE_SIZE));
         params.addValue("offset", page * Math.min(pageSize, MAX_PAGE_SIZE));
-        System.out.println("SQL--START");
-        System.out.println(sql.toString());
-        System.out.println(params);
-        System.out.println("SQL--END");
-        return jdbc.queryForList(sql.toString(), params);
+        return new SqlSpec("details", sql.toString(), params.getValues());
     }
 
-    public long count(AiQueryPlan plan) {
+    public SqlSpec countSpec(AiQueryPlan plan) {
         StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM works.nidhi_wms_dashboard_pr_bill WHERE 1=1");
         MapSqlParameterSource params = new MapSqlParameterSource();
         appendFilters(sql, params, plan);
-        System.out.println("SQL--START");
-        System.out.println(sql.toString());
-        System.out.println(params);
-        System.out.println("SQL--END");
-        Long count = jdbc.queryForObject(sql.toString(), params, Long.class);
-        return count == null ? 0 : count;
+        return new SqlSpec("count", sql.toString(), params.getValues());
     }
 
-    public List<Map<String, Object>> aggregate(AiQueryPlan plan) {
+    public SqlSpec aggregateSpec(AiQueryPlan plan) {
         GroupSql group = groupSql(plan.groupBy());
         StringBuilder sql = new StringBuilder("SELECT ");
         if (group != null) {
@@ -72,14 +102,10 @@ public class AiBillRepository {
                     .append(" ORDER BY ").append(group.monthly() ? group.groupExpression() : aggregateOrder(plan.sort()))
                     .append(" ").append(group.monthly() ? "ASC" : direction(plan.sort())).append(" NULLS LAST");
         }
-        System.out.println("SQL--START");
-        System.out.println(sql.toString());
-        System.out.println(params);
-        System.out.println("SQL--END");
-        return jdbc.queryForList(sql.toString(), params);
+        return new SqlSpec("aggregate", sql.toString(), params.getValues());
     }
 
-    public List<Map<String, Object>> compareStatuses(AiQueryPlan plan) {
+    public SqlSpec compareSpec(AiQueryPlan plan) {
         StringBuilder sql = new StringBuilder("""
                 SELECT CASE
                          WHEN bill_status IN ('S01','S02') THEN 'INPROCESS'
@@ -94,12 +120,12 @@ public class AiBillRepository {
         MapSqlParameterSource params = new MapSqlParameterSource();
         appendNonStatusFilters(sql, params, plan);
         sql.append(" GROUP BY 1 ORDER BY 1");
-        System.out.println("SQL--START");
-        System.out.println(sql.toString());
-        System.out.println(params);
-        System.out.println("SQL--END");
-        return jdbc.queryForList(sql.toString(), params);
+        return new SqlSpec("compare", sql.toString(), params.getValues());
     }
+
+    // ------------------------------------------------------------------
+    // Filters
+    // ------------------------------------------------------------------
 
     private void appendFilters(StringBuilder sql, MapSqlParameterSource params, AiQueryPlan plan) {
         appendNonStatusFilters(sql, params, plan);
@@ -199,6 +225,10 @@ public class AiBillRepository {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Grouping / ordering
+    // ------------------------------------------------------------------
+
     private GroupSql groupSql(List<String> groups) {
         if (groups == null || groups.isEmpty()) return null;
         List<String> expressions = groups.stream().map(this::groupDimension).filter(java.util.Objects::nonNull).toList();
@@ -208,19 +238,22 @@ public class AiBillRepository {
         return new GroupSql(selected, grouped, groups.stream().anyMatch("MONTH"::equalsIgnoreCase));
     }
 
-    private String groupDimension(String group) { return switch (group.toUpperCase()) {
-        case "MONTH" -> "TO_CHAR(created_on, 'YYYY-MM')";
-        case "DISTRICT" -> "dist_name";
-        case "DDO" -> "bill_ddocode";
-        case "EXECUTING_DEPARTMENT" -> "exec_dept_desc";
-        case "SANCTION_DEPARTMENT" -> "san_dept_desc";
-        case "SCHEME" -> "scheme";
-        case "FUND_TYPE" -> "sub_scheme";
-        case "BILL_TYPE" -> "main_type_desc";
-        case "HOA" -> "bill_head_of_account";
-        case "STATUS" -> "bill_status_desc";
-        default -> null;
-    }; }
+    private String groupDimension(String group) {
+        return switch (group.toUpperCase()) {
+            case "MONTH" -> "TO_CHAR(created_on, 'YYYY-MM')";
+            case "DISTRICT" -> "dist_name";
+            case "DDO" -> "bill_ddocode";
+            case "EXECUTING_DEPARTMENT" -> "exec_dept_desc";
+            case "SANCTION_DEPARTMENT" -> "san_dept_desc";
+            case "SCHEME" -> "scheme";
+            case "FUND_TYPE" -> "sub_scheme";
+            case "BILL_TYPE" -> "main_type_desc";
+            case "HOA" -> "bill_head_of_account";
+            case "STATUS" -> "bill_status_desc";
+            default -> null;
+        };
+    }
+
     private record GroupSql(String selectExpression, String groupExpression, boolean monthly) { }
 
     private String detailOrder(AiQueryPlan.Sort sort) {
