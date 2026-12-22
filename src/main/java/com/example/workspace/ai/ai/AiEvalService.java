@@ -21,7 +21,7 @@ import java.util.UUID;
  * and stores raw plan, final plan, rule-layer overrides, SQL and params in ai_eval_result.
  */
 @Service
-@Profile({"dev", "test"})
+@Profile({"local", "dev", "test"})
 public class AiEvalService {
     private static final Logger log = LoggerFactory.getLogger(AiEvalService.class);
 

@@ -16,7 +16,7 @@ import java.util.UUID;
  * Internal endpoints for testing how the model plans queries.
  * Only active in the dev and test Spring profiles. Never expose in production.
  */
-@Profile({"dev", "test"})
+@Profile({"local", "dev", "test"})
 @RestController
 @RequestMapping("/internal/ai-eval")
 public class AiEvalController {

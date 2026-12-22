@@ -22,11 +22,11 @@
         <appender-ref ref="AI_TRACE"/>
     </logger>
 
-    <springProfile name="dev,test">
+    <springProfile name="local,dev,test">
         <!-- DEBUG shows every generated SQL statement and params -->
         <logger name="com.example.workspace.ai.ai" level="DEBUG"/>
     </springProfile>
-    <springProfile name="!dev &amp; !test">
+    <springProfile name="!local &amp; !dev &amp; !test">
         <logger name="com.example.workspace.ai.ai" level="INFO"/>
     </springProfile>
 
