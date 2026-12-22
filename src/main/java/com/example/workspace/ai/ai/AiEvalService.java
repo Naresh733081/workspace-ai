@@ -17,8 +17,8 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Runs a batch of questions through the planning pipeline (no data SQL is executed)
- * and stores raw plan, final plan, rule-layer overrides, SQL and params in ai_eval_result.
+ * Runs a batch of questions through the planning pipeline (bill queries are not executed)
+ * and stores raw plan, final plan, grouping overrides, SQL and params in ai_eval_result.
  */
 @Service
 @Profile({"local", "dev", "test"})
@@ -37,20 +37,20 @@ public class AiEvalService {
     private final AiAssistantService assistant;
     private final NamedParameterJdbcTemplate jdbc;
     private final ObjectMapper om;
-    private final OllamaProperties props;
+    private final String modelName;
 
     public AiEvalService(AiAssistantService assistant, NamedParameterJdbcTemplate jdbc,
-                         ObjectMapper om, OllamaProperties props) {
+                         ObjectMapper om, LlmClient llm) {
         this.assistant = assistant;
         this.jdbc = jdbc;
         this.om = om;
-        this.props = props;
+        this.modelName = llm.model();
     }
 
     public UUID run(List<EvalCase> cases) {
         UUID runId = UUID.randomUUID();
         int seq = 0;
-        log.info("eval run={} started, cases={}, model={}", runId, cases.size(), props.model());
+        log.info("eval run={} started, cases={}, model={}", runId, cases.size(), modelName);
 
         for (EvalCase c : cases) {
             long t0 = System.nanoTime();
@@ -59,7 +59,8 @@ public class AiEvalService {
 
             JsonNode finalJson = t.finalPlan() == null ? null : om.valueToTree(t.finalPlan());
             boolean hasExpected = c.expected() != null && !c.expected().isNull() && !c.expected().isMissingNode();
-            Boolean matched = (!hasExpected || finalJson == null) ? null : subset(c.expected(), finalJson);
+            Boolean matched = !hasExpected ? null
+                    : finalJson != null && subset(c.expected(), finalJson) && noExtras(c.expected(), finalJson);
             AiBillRepository.SqlSpec first = t.sql().isEmpty() ? null : t.sql().get(0);
 
             MapSqlParameterSource p = new MapSqlParameterSource()
@@ -67,7 +68,7 @@ public class AiEvalService {
                     .addValue("seq", ++seq)
                     .addValue("q", c.question())
                     .addValue("prev", c.previousState(), Types.VARCHAR)
-                    .addValue("model", props.model(), Types.VARCHAR)
+                    .addValue("model", modelName, Types.VARCHAR)
                     .addValue("path", t.path())
                     .addValue("raw", json(t.rawPlan()), Types.VARCHAR)
                     .addValue("fin", json(finalJson), Types.VARCHAR)
@@ -88,10 +89,6 @@ public class AiEvalService {
         log.info("eval run={} finished", runId);
         return runId;
     }
-
-    // ------------------------------------------------------------------
-    // Reports
-    // ------------------------------------------------------------------
 
     public List<Map<String, Object>> summary(UUID runId) {
         return jdbc.queryForList("""
@@ -125,28 +122,16 @@ public class AiEvalService {
                 """, Map.of("id", runId));
     }
 
-    // ------------------------------------------------------------------
-    // Helpers
-    // ------------------------------------------------------------------
-
-    /** Fields where the rule layer disagreed with the model. This is the key diagnostic. */
+    /** The model now only supplies names and grouping, so grouping is the one thing worth diffing. */
     private JsonNode overrides(JsonNode raw, JsonNode fin) {
         ObjectNode out = om.createObjectNode();
         if (raw == null || fin == null) return out;
-        for (String f : List.of("intent", "groupBy", "responseType")) {
-            if (!raw.path(f).equals(fin.path(f))) out.set(f, diff(raw.path(f), fin.path(f)));
+        if (!raw.path("groupBy").equals(fin.path("groupBy"))) {
+            ObjectNode diff = out.putObject("groupBy");
+            diff.set("model", raw.path("groupBy"));
+            diff.set("final", fin.path("groupBy"));
         }
-        JsonNode rs = raw.path("filters").path("status");
-        JsonNode fs = fin.path("filters").path("status");
-        if (!rs.equals(fs)) out.set("status", diff(rs, fs));
         return out;
-    }
-
-    private ObjectNode diff(JsonNode model, JsonNode fin) {
-        ObjectNode n = om.createObjectNode();
-        n.set("model", model);
-        n.set("final", fin);
-        return n;
     }
 
     /** True when every field in expected exists with an equal value in actual. */
@@ -160,6 +145,23 @@ public class AiEvalService {
             return true;
         }
         return expected.equals(actual);
+    }
+
+    /** Fails a case that filters on something the expectation never mentioned. Default dates are ignored. */
+    private boolean noExtras(JsonNode expected, JsonNode actual) {
+        for (String section : List.of("filters", "identifiers")) {
+            Iterator<Map.Entry<String, JsonNode>> it = actual.path(section).fields();
+            while (it.hasNext()) {
+                Map.Entry<String, JsonNode> e = it.next();
+                String key = e.getKey();
+                JsonNode value = e.getValue();
+                boolean empty = value.isNull() || (value.isArray() && value.isEmpty());
+                if (!empty && !key.equals("fromDate") && !key.equals("toDate") && !expected.path(section).has(key)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private String json(Object o) {
