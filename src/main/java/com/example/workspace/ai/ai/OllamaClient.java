@@ -2,6 +2,7 @@ package com.example.workspace.ai.ai;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -11,7 +12,8 @@ import java.util.List;
 import java.util.Map;
 
 @Component
-public class OllamaClient {
+@ConditionalOnProperty(name = "ai.provider", havingValue = "ollama", matchIfMissing = true)
+public class OllamaClient implements LlmClient {
     private final RestClient client;
     private final OllamaProperties properties;
     private final ObjectMapper objectMapper;
@@ -22,6 +24,12 @@ public class OllamaClient {
         this.objectMapper = objectMapper;
     }
 
+    @Override
+    public String model() {
+        return properties.model();
+    }
+
+    @Override
     public JsonNode interpret(String systemPrompt, String question, String context) {
         Map<String, Object> body = Map.of(
                 "model", properties.model(),
@@ -45,7 +53,7 @@ public class OllamaClient {
             }
             return objectMapper.readTree(content.asText());
         } catch (RestClientException | java.io.IOException ex) {
-            throw new AiIntegrationException("Unable to reach Ollama at " + properties.baseUrl(), ex);
+            throw new AiIntegrationException("Unable to reach Ollama", ex);
         }
     }
 }

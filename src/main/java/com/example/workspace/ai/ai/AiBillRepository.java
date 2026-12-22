@@ -59,10 +59,10 @@ public class AiBillRepository {
     public SqlSpec detailsSpec(AiQueryPlan plan, int page, int pageSize) {
         StringBuilder sql = new StringBuilder("""
                 SELECT bill_seq_id AS \"billSeqId\", bill_no AS \"billNumber\", sap_bill_num AS \"sapBillNumber\",
-                       bill_ddocode AS \"ddo\", bill_ddo_name AS \"ddoName\", dist_name AS \"district\",
-                       exec_dept_code AS \"executingDepartmentCode\", exec_dept_desc AS \"executingDepartment\",
-                       sanction_dept_id AS \"sanctionDepartmentId\", san_dept_code AS \"sanctionDepartmentCode\",
-                       san_dept_desc AS \"sanctionDepartment\", main_type AS \"billType\", main_type_desc AS \"billTypeDescription\",
+                       concat(bill_ddocode,'-',bill_ddo_name) AS \"ddoName\", dist_name AS \"district\",
+                       concat(exec_dept_code,'-',exec_dept_desc) AS \"executingDepartment\",
+                       sanction_dept_id AS \"sanctionDepartmentId\", concat(san_dept_code,'-',san_dept_desc) AS \"sanctionDepartment\",
+                       main_type AS \"billType\", main_type_desc AS \"billTypeDescription\",
                        bill_status AS \"billStatus\", bill_status_desc AS \"billStatusDescription\", paid_status AS \"paidStatus\",
                        gross_amount AS \"grossAmount\", total_deduction AS \"totalDeduction\", net_amount AS \"netAmount\",
                        scheme, sub_scheme AS \"fundType\", bill_approved_on AS \"approvedOn\", created_on AS \"createdOn\"
@@ -72,7 +72,7 @@ public class AiBillRepository {
         MapSqlParameterSource params = new MapSqlParameterSource();
         appendFilters(sql, params, plan);
         sql.append(" ORDER BY ").append(detailOrder(plan.sort())).append(" ")
-                .append(direction(plan.sort())).append(" NULLS LAST, bill_seq_id DESC LIMIT :limit OFFSET :offset");
+                .append(direction(plan.sort())).append(" NULLS LAST LIMIT :limit OFFSET :offset");
         params.addValue("limit", Math.min(pageSize, MAX_PAGE_SIZE));
         params.addValue("offset", page * Math.min(pageSize, MAX_PAGE_SIZE));
         return new SqlSpec("details", sql.toString(), params.getValues());
@@ -162,11 +162,11 @@ public class AiBillRepository {
         addEquals(sql, params, "bill_ddocode", "ddo", f.ddo());
         addIntegerEquals(sql, params, "executing_dept_id", "executingDepartment", f.executingDepartment());
         addIntegerEquals(sql, params, "sanction_dept_id", "sanctionDepartment", f.sanctionDepartment());
-        addEquals(sql, params, "scheme", "scheme", f.scheme());
+        addEquals(sql, params, "TRIM(scheme)", "scheme", f.scheme());
         addEquals(sql, params, "sub_scheme", "fundType", f.fundType());
         addEquals(sql, params, "main_type", "billType", f.billType());
-        addEquals(sql, params, "bill_head_of_account", "hoa", f.hoa());
-        addEquals(sql, params, "contractor_id", "vendorCode", first(f.vendorCode(), plan.identifiers() == null ? null : plan.identifiers().vendorCode()));
+        addEquals(sql, params, "TRIM(bill_head_of_account)", "hoa", f.hoa());
+        addLike(sql, params, "contractor_id", "vendorCode", first(f.vendorCode(), plan.identifiers() == null ? null : plan.identifiers().vendorCode()));
         addDateRange(sql, params, "created_on", "fromDate", "toDate", f.fromDate(), f.toDate());
         addDateRange(sql, params, "payment_date", "paidFromDate", "paidToDate", f.paidFromDate(), f.paidToDate());
         addAmount(sql, params, "gross_amount", f.minAmount(), f.maxAmount());
@@ -175,6 +175,18 @@ public class AiBillRepository {
     private void addEquals(StringBuilder sql, MapSqlParameterSource params, String column, String parameter, String value) {
         if (value != null && !value.isBlank() && !"0".equals(value) && !"ALL".equalsIgnoreCase(value)) {
             sql.append(" AND ").append(column).append(" = :").append(parameter);
+            params.addValue(parameter, value);
+        }
+    }
+
+    private void addLike(StringBuilder sql, MapSqlParameterSource params, String column, String parameter, String value) {
+        if (value != null && !value.isBlank() && !"0".equals(value) && !"ALL".equalsIgnoreCase(value)) {
+            sql.append(" AND CAST(")
+                    .append(column)
+                    .append(" AS varchar) LIKE '%' || :")
+                    .append(parameter)
+                    .append(" || '%'");
+
             params.addValue(parameter, value);
         }
     }
