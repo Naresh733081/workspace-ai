@@ -3,12 +3,14 @@ package com.example.workspace.ai.ai;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -45,13 +47,16 @@ public class AiAssistantService {
     private final AiBillRepository billRepository;
     private final ObjectMapper objectMapper;
     private final NamedParameterJdbcTemplate jdbc;
+    private final boolean explainEnabled;
 
     public AiAssistantService(LlmClient ollamaClient, AiBillRepository billRepository,
-                              ObjectMapper objectMapper, NamedParameterJdbcTemplate jdbc) {
+                              ObjectMapper objectMapper, NamedParameterJdbcTemplate jdbc,
+                              @Value("${app.ai.explain:false}") boolean explainEnabled) {
         this.ollamaClient = ollamaClient;
         this.billRepository = billRepository;
         this.objectMapper = objectMapper;
         this.jdbc = jdbc;
+        this.explainEnabled = explainEnabled;
     }
 
     private record Planned(String path, JsonNode raw, AiQueryPlan plan, List<String> warnings, long llmMs) { }
@@ -62,14 +67,16 @@ public class AiAssistantService {
                 ? UUID.randomUUID().toString() : request.conversationId();
         MDC.put("conv", conversationId);
         try {
-            Planned p = plan(request.question(), request.queryState());
-            trace.debug("question='{}' rawPlan={} finalPlan={} warnings={}",
-                    request.question(), p.raw(), p.plan(), p.warnings());
+            Planned p = plan(request.question(), request.queryState(), explainEnabled);
+            List<String> explanation = explanationOf(p);
+            if (!explanation.isEmpty()) trace.info("explanation:\n{}", String.join("\n", explanation));
+            trace.debug("path={} trace={} finalPlan={}", p.path(), p.raw(), p.plan());
+            if ("EXECUTE".equals(p.path())) trace.debug("sql={}", buildSql(p.plan()));
             if (!"EXECUTE".equals(p.path())) {
-                return clarification(conversationId, p.plan(), p.warnings());
+                return clarification(conversationId, p.plan(), p.warnings(), explanation);
             }
             try {
-                return execute(conversationId, request.question(), p.plan(), p.warnings());
+                return execute(conversationId, request.question(), p.plan(), p.warnings(), explanation);
             } catch (DataAccessException ex) {
                 throw new AiIntegrationException("Unable to retrieve Works Bills data", ex);
             }
@@ -81,7 +88,7 @@ public class AiAssistantService {
     /** Same pipeline as {@link #answer}, but never runs the bill queries. Used by the evaluation harness. */
     public AiPlanTrace trace(String question, String previousState) {
         try {
-            Planned p = plan(question, previousState);
+            Planned p = plan(question, previousState, true);   // the eval always keeps the explanation
             List<AiBillRepository.SqlSpec> sql = "EXECUTE".equals(p.path()) ? buildSql(p.plan()) : List.of();
             return new AiPlanTrace(p.path(), p.raw(), p.plan(), p.plan(), p.warnings(), sql, p.llmMs(), null);
         } catch (Exception ex) {
@@ -90,51 +97,109 @@ public class AiAssistantService {
         }
     }
 
-    private Planned plan(String question, String previousState) {
+    /** Switch with app.ai.explain=true|false. When off, the explanation is not even built. */
+    private Planned plan(String question, String previousState, boolean explain) {
+        Planned p = planInner(question, previousState);
+        if (explain && p.raw() instanceof ObjectNode tr) {
+            com.fasterxml.jackson.databind.node.ArrayNode lines = tr.putArray("explanation");
+            Explainer.explain(tr, p.path()).forEach(lines::add);
+        }
+        return p;
+    }
+
+    private static List<String> explanationOf(Planned p) {
+        List<String> out = new ArrayList<>();
+        if (p.raw() != null) p.raw().path("explanation").forEach(x -> out.add(x.asText()));
+        return out;
+    }
+
+    private Planned planInner(String question, String previousState) {
         List<String> warnings = new ArrayList<>();
         LocalDate today = today();
+        // Everything below is recorded in `tr`: what came in, what each step decided, and what the model said.
+        ObjectNode tr = objectMapper.createObjectNode();
+        tr.put("question", question);
+        tr.put("today", today.toString());
         AiQueryPlan previous = previousPlan(previousState);
+        tr.set("previousState", previous == null ? objectMapper.nullNode() : objectMapper.valueToTree(previous));
         QueryRules.Catalog cat = catalog();
+        tr.putObject("catalog").put("districts", cat.districts().size()).put("schemes", cat.schemes().size())
+                .put("fundTypes", cat.fundTypes().size()).put("executionDepartments", cat.execDepts().size())
+                .put("sanctionDepartments", cat.sanctionDepts().size());
 
-        // Off-topic, write requests, old dates, ambiguous values and vague questions stop here.
+        // Step 1: off-topic, write requests, old dates, ambiguous values and vague questions stop here.
         AiQueryPlan rejected = QueryRules.screen(question, previous, today, cat);
         if (rejected != null) {
-            return new Planned(rejected.intent(), null, rejected, warnings, 0);
+            tr.putObject("screen").put("passed", false).put("intent", rejected.intent()).put("type", rejected.responseType())
+                    .put("message", rejected.clarificationQuestion()).set("choices", objectMapper.valueToTree(rejected.metrics()));
+            return new Planned(rejected.intent(), tr, rejected, warnings, 0);
         }
-        AiQueryPlan safe = QueryRules.apply(question, null, previous, cat, today, warnings);
+        tr.putObject("screen").put("passed", true);
 
-        // Never guess: a word or number that no rule used means we ask instead of answering a different question.
+        // Step 2: the rules turn the question into a plan.
+        List<Map<String, String>> ruleSteps = new ArrayList<>();
+        AiQueryPlan safe = QueryRules.apply(question, null, previous, cat, today, warnings, ruleSteps);
+        tr.set("ruleSteps", objectMapper.valueToTree(ruleSteps));   // each value, the words it came from, and why
+        LocalDate fy = LocalDate.of(today.getMonthValue() >= 4 ? today.getYear() : today.getYear() - 1, 4, 1);
+        AnswerGuard.Parts understood = AnswerGuard.parts(safe, fy, today, QueryRules.topN(question));
+        tr.set("rules", objectMapper.valueToTree(safe));
+        tr.put("understoodAs", AnswerGuard.sentence(understood));
+        tr.set("warnings", objectMapper.valueToTree(warnings));
+
+        // Step 3: never guess. A word or number that no rule used means we ask instead of answering something else.
         List<String> unknown = AnswerGuard.leftover(question, safe, cat.names());
+        tr.set("unknownWords", objectMapper.valueToTree(unknown));
         if (!unknown.isEmpty()) {
             long t0 = System.nanoTime();
-            List<String> suggestion = rewrite(question, previous, cat, today);
+            List<String> suggestion = rewrite(question, previous, cat, today, tr.putObject("modelRewrite"));
             long ms = (System.nanoTime() - t0) / 1_000_000;
-            LocalDate fy = LocalDate.of(today.getMonthValue() >= 4 ? today.getYear() : today.getYear() - 1, 4, 1);
-            AnswerGuard.Parts understood = AnswerGuard.parts(safe, fy, today, QueryRules.topN(question));
             boolean any = understood.status() != null || !understood.values().isEmpty() || !understood.groups().isEmpty();
             String msg = (any ? "I understood \u201c" + AnswerGuard.sentence(understood) + "\u201d but " : "I ")
                     + "could not match: " + String.join(", ", unknown) + ". Rephrase it"
                     + (suggestion.isEmpty() ? "." : ", or pick the suggestion below.");
             AiQueryPlan ask = new AiQueryPlan(safe.intent(), "BILL", safe.identifiers(), safe.filters(), suggestion,
                     safe.groupBy(), safe.sort(), safe.page(), safe.pageSize(), "CHOICES", true, msg);
-            return new Planned("CLARIFICATION", null, ask, warnings, ms);
+            return new Planned("CLARIFICATION", tr, ask, warnings, ms);
         }
-        return new Planned("EXECUTE", null, safe, warnings, 0);
+        return new Planned("EXECUTE", tr, safe, warnings, 0);
     }
 
-    /** Asks the model to rewrite an unclear question. The result is only offered to the user after the rules accept it. */
-    private List<String> rewrite(String question, AiQueryPlan previous, QueryRules.Catalog cat, LocalDate today) {
+    /** Asks the model to rewrite an unclear question. The result is only offered after the rules accept it. */
+    private List<String> rewrite(String question, AiQueryPlan previous, QueryRules.Catalog cat, LocalDate today, ObjectNode rw) {
+        rw.put("called", true);
+        rw.put("systemPrompt", REWRITE_PROMPT + today).put("userMessage", question);   // exactly what the model was sent
         try {
-            String text = ollamaClient.interpret(REWRITE_PROMPT + today, question, "none").path("rewrite").asText("");
-            if (text.isBlank() || text.length() > 200) return List.of();
-            if (!numbers(question).containsAll(numbers(text))) return List.of();   // the model may not invent values
-            if (QueryRules.screen(text, previous, today, cat) != null) return List.of();
+            JsonNode out = ollamaClient.interpret(REWRITE_PROMPT + today, question, "none");
+            rw.set("rawOutput", out);                       // exactly what the model returned
+            String text = out.path("rewrite").asText("");
+            rw.put("modelText", text);
+            if (text.isBlank() || text.length() > 200) {
+                rw.put("accepted", false).put("reason", "empty or too long");
+                return List.of();
+            }
+            java.util.Set<String> invented = new java.util.HashSet<>(numbers(text));
+            invented.removeAll(numbers(question));         // the model may not invent values
+            if (!invented.isEmpty()) {
+                rw.put("accepted", false).put("reason", "model added numbers: " + invented);
+                return List.of();
+            }
+            AiQueryPlan rejected = QueryRules.screen(text, previous, today, cat);
+            if (rejected != null) {
+                rw.put("accepted", false).put("reason", "rules rejected the rewrite: " + rejected.clarificationQuestion());
+                return List.of();
+            }
             AiQueryPlan p = QueryRules.apply(text, null, previous, cat, today, new ArrayList<>());
-            if (!AnswerGuard.leftover(text, p, cat.names()).isEmpty()) return List.of();
+            List<String> left = AnswerGuard.leftover(text, p, cat.names());
+            if (!left.isEmpty()) {
+                rw.put("accepted", false).put("reason", "still not understood: " + left);
+                return List.of();
+            }
             LocalDate fy = LocalDate.of(today.getMonthValue() >= 4 ? today.getYear() : today.getYear() - 1, 4, 1);
-            return List.of(AnswerGuard.sentence(AnswerGuard.parts(p, fy, today, QueryRules.topN(text))));
+            String sentence = AnswerGuard.sentence(AnswerGuard.parts(p, fy, today, QueryRules.topN(text)));
+            rw.put("accepted", true).put("suggestion", sentence);
+            return List.of(sentence);
         } catch (Exception ex) {
-            log.debug("rewrite skipped: {}", ex.toString());
+            rw.put("accepted", false).put("error", ex.toString());
             return List.of();
         }
     }
@@ -168,7 +233,7 @@ public class AiAssistantService {
     /** Names that exist in the database, refreshed every 6 hours. A failed refresh keeps the last good copy. */
     private QueryRules.Catalog catalog() {
         Cached c = catalogCache;
-        if (c != null && c.at().isAfter(java.time.Instant.now().minus(java.time.Duration.ofHours(12)))) return c.value();
+        if (c != null && c.at().isAfter(java.time.Instant.now().minus(java.time.Duration.ofHours(6)))) return c.value();
         try {
             org.springframework.jdbc.core.JdbcTemplate t = jdbc.getJdbcTemplate();
             String from = " FROM works.nidhi_wms_dashboard_pr_bill WHERE ";
@@ -206,7 +271,7 @@ public class AiAssistantService {
                 : billRepository.aggregateSpec(plan));
     }
 
-    private AiResponse execute(String conversationId, String question, AiQueryPlan plan, List<String> warnings) {
+    private AiResponse execute(String conversationId, String question, AiQueryPlan plan, List<String> warnings, List<String> explanation) {
         AiResponseType type = responseType(plan);
         AiResponse.QueryMetadata metadata = new AiResponse.QueryMetadata(plan.intent(), plan.entity(),
                 plan.filters().status(), plan.groupBy(), plan.filters().fromDate(), plan.filters().toDate());
@@ -218,7 +283,7 @@ public class AiAssistantService {
             long total = billRepository.count(plan);
             return new AiResponse(conversationId, type, "Works Bills",
                     rows.isEmpty() ? "No bills matched your query." : "Bill records retrieved from PostgreSQL.",
-                    rows, extras(question, plan, Map.of("recordCount", total), total, rows.isEmpty()),
+                    rows, extras(question, plan, Map.of("recordCount", total), total, rows.isEmpty(), explanation),
                     new AiResponse.Pagination(page, pageSize, total, (long) (page + 1) * pageSize < total),
                     metadata, warnings, true);
         }
@@ -240,17 +305,18 @@ public class AiAssistantService {
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("groups", rows.size());
         summary.put("rows", rows);
-        summary = extras(question, plan, summary, rows.size(), rows.isEmpty());
+        summary = extras(question, plan, summary, rows.size(), rows.isEmpty(), explanation);
         return new AiResponse(conversationId, type, title,
                 rows.isEmpty() ? "No bills matched your query." : "Values are calculated from PostgreSQL Works Bills data.",
                 rows, summary, null, metadata, warnings, true);
     }
 
     /** Adds the next-step suggestions and the full plan (the client sends it back as queryState). */
-    private Map<String, Object> extras(String question, AiQueryPlan plan, Map<String, Object> base, long total, boolean zero) {
+    private Map<String, Object> extras(String question, AiQueryPlan plan, Map<String, Object> base, long total, boolean zero, List<String> explanation) {
         Map<String, Object> out = new LinkedHashMap<>(base);
         out.put("followUps", AnswerGuard.followUps(plan, total, zero, today(), QueryRules.topN(question)));
         out.put("queryState", objectMapper.valueToTree(plan));
+        if (!explanation.isEmpty()) out.put("explanation", explanation);
         return out;
     }
 
@@ -262,8 +328,9 @@ public class AiAssistantService {
         }
     }
 
-    private AiResponse clarification(String id, AiQueryPlan plan, List<String> warnings) {
+    private AiResponse clarification(String id, AiQueryPlan plan, List<String> warnings, List<String> explanation) {
         Map<String, Object> hint = new LinkedHashMap<>();
+        if (!explanation.isEmpty()) hint.put("explanation", explanation);
         if ("DATE_RANGE".equals(plan.responseType())) {
             hint.put("followUps", AnswerGuard.dateFollowUps(today()));
         } else if ("CHOICES".equals(plan.responseType()) && plan.metrics() != null) {
