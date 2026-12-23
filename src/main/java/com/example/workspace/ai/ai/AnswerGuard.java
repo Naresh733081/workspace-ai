@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
 public final class AnswerGuard {
     private AnswerGuard() { }
 
-    private static final Pattern KNOWN = Pattern.compile("^(show|list|fetch|display|get|give|send|me|us|the|a|an|of|for|in|on|to|from|with|and|or|by|is|are|was|were|be|been|all|any|that|this|those|these|them|it|only|now|also|what|which|how|many|much|total|count|number|sum|amounts?|bills?|paid|unpaid|pending|approved|generated|process|inprocess|ddos?|code|id|departments?|dept|execution|executing|exec|sanction|sanctioning|districts?|schemes?|fund|types?|hoa|head|account|vendor|contractor|status|wise|each|per|against|group|grouped|distribution|breakdown|chart|pie|bar|line|trend|monthly|months?|top|highest|lowest|most|least|rank|ranking|bottom|compare|comparison|vs|versus|above|over|below|under|more|less|than|between|at|upto|up|lakhs?|lacs?|crores?|cr|thousand|k|rs|today|yesterday|last|this|week|days?|past|first|second|third|fourth|quarter|q[1-4]|not|yet|waiting|payment|wfc|pend\\w*ng|seq|sequence|sap|page|remove|clear|filter|about|same|net|gross|deductions?|records?|details?|please|can|you|hain|hai|batao|mujhe|sabhi|koncham|cheppandi|ivvandi|could|would|should|kind|kindly|enough|still|really|just|very|actually|thanks|thank|ok|okay|hi|hello|hey|pls|plz|currently|latest|recent|newest|oldest|earliest|since|before|after|until|till|onwards|onward|billno|billnum|billnumber|no|num|cfms|as|into|i|want|see|need|my|our|would|like|tell|find|check|whether|if|but|so|then|kitne|entha|dikhao|chupinchandi|jan\\w*|feb\\w*|mar\\w*|apr\\w*|may|june?|july?|aug\\w*|sep\\w*|oct\\w*|nov\\w*|dec\\w*|date|dates|created|raised|financial|year|fy|summary|ones?|have|has|do|does|there|where|when|made|done|pay|rupees?|inr|s)$");
+    private static final Pattern KNOWN = Pattern.compile("^(show|list|fetch|display|get|give|send|me|us|the|a|an|of|for|in|on|to|from|with|and|or|by|is|are|was|were|be|been|all|any|that|this|those|these|them|it|only|now|also|what|which|how|many|much|total|count|number|sum|amounts?|bills?|paid|unpaid|pending|approved|generated|process|inprocess|ddos?|code|id|departments?|dept|execution|executing|exec|sanction|sanctioning|districts?|schemes?|fund|types?|hoa|head|account|vendor|contractor|status|wise|each|per|against|group|grouped|distribution|breakdown|chart|pie|bar|line|trend|monthly|months?|top|highest|lowest|most|least|rank|ranking|bottom|compare|comparison|vs|versus|above|over|below|under|more|less|than|between|at|upto|up|lakhs?|lacs?|crores?|cr|thousand|k|rs|today|yesterday|last|this|week|days?|past|first|second|third|fourth|quarter|q[1-4]|not|yet|waiting|payment|wfc|pend\\w*ng|seq|sequence|sap|page|remove|clear|filter|about|same|net|gross|deductions?|records?|details?|please|can|you|hain|hai|batao|mujhe|sabhi|koncham|cheppandi|ivvandi|could|would|should|kind|kindly|enough|still|really|just|very|actually|thanks|thank|ok|okay|hi|hello|hey|pls|plz|currently|latest|recent|newest|oldest|earliest|size|rows|results|items|since|before|after|until|till|onwards|onward|billno|billnum|billnumber|no|num|cfms|as|into|i|want|see|need|my|our|would|like|tell|find|check|whether|if|but|so|then|kitne|entha|dikhao|chupinchandi|jan\\w*|feb\\w*|mar\\w*|apr\\w*|may|june?|july?|aug\\w*|sep\\w*|oct\\w*|nov\\w*|dec\\w*|date|dates|created|raised|financial|year|fy|summary|ones?|have|has|do|does|there|where|when|made|done|pay|rupees?|inr|s)$");
 
     /** Words and numbers in the question that no rule used. Anything returned here means "ask, don't guess". */
     public static List<String> leftover(String question, AiQueryPlan plan, Collection<String> names) {
@@ -29,7 +29,9 @@ public final class AnswerGuard {
                 "\\d{1,2}(?:st|nd|rd|th)?\\s+" + month + "(?:\\s+20\\d\\d)?", month + "\\s+\\d{1,2}(?:st|nd|rd|th)?\\b",
                 "(?:financial year|fy)\\s*20\\d\\d(?:-\\d\\d)?", "\\b20\\d\\d-\\d\\d\\b",
                 "\\d+(?:\\.\\d+)?\\s*(?:lakhs?|lacs?|crores?|cr|thousand|k)\\b",
-                "\\b(?:top|lowest|bottom|highest|latest|first|last|past)\\s+\\d+", "\\bpage\\s+\\d+", "\\bq[1-4]\\b"}) {
+                "\\b(?:top|lowest|bottom|highest|latest|first|last|past)\\s+\\d+", "\\bpage\\s+\\d+",
+                "\\d+\\s*(?:rows?|records?|bills?|results?|items?)?\\s*(?:per|a|each)\\s*page", "\\bpage\\s*size\\s*(?:of|is|=|:)?\\s*\\d+",
+                "\\b(?:show|list|fetch|display|get)\\s+(?:me\\s+)?\\d+\\s+(?:bills|rows|records)", "\\bq[1-4]\\b"}) {
             t = t.replaceAll(r, " ");
         }
         Set<String> out = new LinkedHashSet<>();
@@ -66,6 +68,7 @@ public final class AnswerGuard {
         put(v, "scheme", f.scheme()); put(v, "fund type", f.fundType()); put(v, "bill type", f.billType());
         put(v, "hoa", f.hoa()); put(v, "vendor", f.vendorCode());
         put(v, "above", f.minAmount()); put(v, "below", f.maxAmount());
+        if ("BILL_DETAILS".equals(p.intent()) && p.pageSize() != null && p.pageSize() != 20) put(v, "per page", String.valueOf(p.pageSize()));
         if (p.identifiers() != null) { put(v, "bill", p.identifiers().billNumber()); put(v, "sap bill", p.identifiers().sapBillNumber()); }
         boolean custom = (f.fromDate() != null && !f.fromDate().equals(fyStart.toString()))
                 || (f.toDate() != null && !f.toDate().equals(today.toString()));
@@ -91,6 +94,7 @@ public final class AnswerGuard {
             switch (k) {
                 case "above", "below" -> s.append(' ').append(k).append(' ').append(v);
                 case "bill", "dates" -> s.append(' ').append(v);
+                case "per page" -> s.append(' ').append(v).append(" per page");
                 case "sap bill" -> s.append(" sap bill no ").append(v);
                 case "paid" -> s.append(" paid ").append(v);
                 case "scheme", "fund type" -> s.append(" for ").append(k).append(v.contains(" ") ? " \"" + v + "\"" : " " + v);
@@ -112,7 +116,7 @@ public final class AnswerGuard {
         java.util.function.Consumer<Map<String, String>> add = m -> out.putIfAbsent(m.get("prompt"), m);
         if (zeroRows) {
             if (b.status() != null) add.accept(fu("Any status", sentence(b.with(null, 0, b.metric(), b.top(), b.chart(), b.lead()))));
-            for (String key : b.values().keySet()) { Parts p = b.copy(); p.values().remove(key); add.accept(fu("Without " + key, sentence(p))); }
+            for (String key : b.values().keySet()) { if (key.equals("per page")) continue; Parts p = b.copy(); p.values().remove(key); add.accept(fu("Without " + key, sentence(p))); }
             return out.values().stream().limit(4).toList();
         }
         List<String> others = new ArrayList<>();
@@ -155,6 +159,19 @@ public final class AnswerGuard {
             }
         }
         return out.values().stream().limit(5).toList();
+    }
+
+    /** A long number nobody could place: offer the kinds of ID it could be, judged by its length. */
+    public static List<String> numberChoices(List<String> unknown) {
+        List<String> out = new ArrayList<>();
+        for (String n : unknown) {
+            if (!n.matches("\\d+")) continue;
+            if (n.length() >= 8) out.add("show sap bill no " + n);
+            if (n.length() == 11) out.add("show bills for ddo " + n);
+            if (n.length() == 10) out.add("show bills for vendor " + n);
+            if (n.length() >= 11) out.add("show bills for hoa " + n);
+        }
+        return out;
     }
 
     /** Suggestions when the user asked for dates outside the current financial year. */
