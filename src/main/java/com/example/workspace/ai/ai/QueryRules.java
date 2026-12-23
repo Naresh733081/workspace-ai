@@ -114,7 +114,6 @@ public final class QueryRules {
                 && billNo.substring(5).equals(String.format("%02d", (Integer.parseInt(billNo.substring(0, 4)) + 1) % 100))) billNo = null;
         // A number after "sap" / "cfms" is a SAP bill number whatever its format; long plain digits after "bill no" are too.
         String sap = group(t, "\\b(?:sap|cfms)\\s*(?:bill)?\\s*(?:number|no|num|id)?\\s*[:=]?\\s*([0-9][0-9a-z-]{7,})");
-        if (sap == null) sap = group(t, "\\bbill (?:no|number|num)\\s*[:=]?\\s*(\\d{8,})(?![\\d-])");
         if (sap != null && sap.equals(billNo)) billNo = null;
         String seq = group(t, "\\bbill seq(?:uence)? id\\s*[:=]?\\s*(\\d+)");
         String vendor = group(t, "\\b(?:vendor|contractor)(?: code| id)?\\s*[:=]?\\s*(\\d{10})(?!\\d)");
@@ -123,6 +122,13 @@ public final class QueryRules {
         String exec = group(t, "(?<!sanction )(?<!sanctioning )\\b(?:department|dept)(?: id| code)?(?: is)?\\s*[:=]?\\s*(\\d+)");
         String hoa = group(t, "\\b(?:hoa|head of account)\\s*[:=]?\\s*([0-9][0-9a-z-]{10,})");
         String billType = group(t, "\\bbill type\\s*[:=]?\\s*(\\d+)");
+        // bill_no can also be plain digits (11 or more): "show bill 202672239673", "bill no 202672239673".
+        // Only right after the word "bill", and never a number another rule already used.
+        if (billNo == null) {
+            String plain = group(t, "\\bbills?(?:\\s+(?:no|number|num))?\\s*[:=#]?\\s*(\\d{11,})(?![\\d-])");
+            if (plain != null && !plain.equals(sap) && !plain.equals(ddo) && !plain.equals(vendor)
+                    && !plain.equals(hoa) && !plain.equals(seq)) billNo = plain;
+        }
 
         // ---- names from the database ----
         List<String> ds = districtsIn(t, cat);
@@ -226,6 +232,10 @@ public final class QueryRules {
         String direction = has(g, "\\b(lowest|least|bottom|oldest|ascending)\\b") ? "ASC" : "DESC";
         Integer top = topN(q);
         Matcher page = find(g, "\\bpage (\\d{1,4})\\b");
+        Integer wanted = pageSizeOf(t);
+        if (wanted == null) wanted = top;
+        int pageSize = wanted == null ? 20 : Math.max(1, Math.min(wanted, 100));
+        if (wanted != null && wanted > 100) warnings.add("PAGE_SIZE_LIMITED_TO_100");
 
         return new AiQueryPlan(intent, "BILL",
                 new AiQueryPlan.Identifiers(billNo, sap, seq, null),
@@ -234,8 +244,16 @@ public final class QueryRules {
                 List.of("CREATED_ON".equals(field) ? "COUNT" : field), groups,
                 new AiQueryPlan.Sort(field, direction),
                 page == null ? 0 : Math.max(0, Integer.parseInt(page.group(1)) - 1),
-                top == null ? 20 : Math.max(1, Math.min(top, 100)),
+                pageSize,
                 responseType, false, null);
+    }
+
+    /** "50 per page", "page size 50", "show 50 bills" -> 50, otherwise null. */
+    static Integer pageSizeOf(String t) {
+        Matcher m = find(t, "\\b(\\d{1,4})\\s*(?:rows?|records?|bills?|results?|items?)?\\s*(?:per|a|each)\\s*page\\b");
+        if (m == null) m = find(t, "\\bpage\\s*size\\s*(?:of|is|=|:)?\\s*(\\d{1,4})\\b");
+        if (m == null) m = find(t, "\\b(?:show|list|fetch|display|get)\\s+(?:me\\s+)?(\\d{1,4})\\s+(?:bills|rows|records)\\b");
+        return m == null ? null : Integer.valueOf(m.group(1));
     }
 
     /** "top 5" / "lowest 5" -> 5, otherwise null. */
