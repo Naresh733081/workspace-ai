@@ -122,15 +122,15 @@ public class AiEvalService {
                 """, Map.of("id", runId));
     }
 
-    /** The model now only supplies names and grouping, so grouping is the one thing worth diffing. */
-    private JsonNode overrides(JsonNode raw, JsonNode fin) {
+    /** What stopped or changed the question on its way to a plan: a screen rejection, words nobody understood, a model rewrite. */
+    private JsonNode overrides(JsonNode trace, JsonNode fin) {
         ObjectNode out = om.createObjectNode();
-        if (raw == null || fin == null) return out;
-        if (!raw.path("groupBy").equals(fin.path("groupBy"))) {
-            ObjectNode diff = out.putObject("groupBy");
-            diff.set("model", raw.path("groupBy"));
-            diff.set("final", fin.path("groupBy"));
-        }
+        if (trace == null) return out;
+        JsonNode screen = trace.get("screen");
+        if (screen != null && !screen.path("passed").asBoolean(true)) out.set("screen", screen);
+        JsonNode unknown = trace.get("unknownWords");
+        if (unknown != null && !unknown.isEmpty()) out.set("unknownWords", unknown);
+        if (trace.has("modelRewrite")) out.set("modelRewrite", trace.get("modelRewrite"));
         return out;
     }
 

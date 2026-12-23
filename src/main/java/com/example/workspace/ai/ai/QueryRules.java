@@ -101,34 +101,46 @@ public final class QueryRules {
 
     public static AiQueryPlan apply(String question, AiQueryPlan model, AiQueryPlan previous, Catalog cat,
                                     LocalDate today, List<String> warnings) {
+        return apply(question, model, previous, cat, today, warnings, null);
+    }
+
+    /** Same, and when {@code steps} is given, every value is recorded with the words it came from and the rule that took it. */
+    public static AiQueryPlan apply(String question, AiQueryPlan model, AiQueryPlan previous, Catalog cat,
+                                    LocalDate today, List<String> warnings, List<Map<String, String>> steps) {
         String q = question == null ? "" : question;
         String t = norm(q);
         AiQueryPlan prev = previous != null && (has(t, FOLLOW_UP) || !has(t, "\\bbills?\\b")) ? previous : null;
+        note(steps, "previousQuestion", previous == null ? "none" : prev != null ? "used" : "ignored",
+                previous == null ? "no earlier question" : prev != null ? "the question has a follow-up word or does not mention bills, so earlier filters carry over"
+                        : "the question mentions bills and has no follow-up word, so it is treated as new");
         AiQueryPlan.Filters pf = prev == null ? null : prev.filters();
         LocalDate fyS = fyStart(today);
 
         // ---- identifiers and codes: only what is literally in the question ----
-        String billNo = group(t, "(?<![\\d-])(20\\d\\d-\\d{6,})(?![\\d-])");
-        if (has(t, "\\b(financial year|fy)\\b")) billNo = null;
+        String billNo = grab(steps, "billNo", t, "(?<![\\d-])(20\\d\\d-\\d{6,})(?![\\d-])", "bill number with a hyphen: year, hyphen, 6 or more digits");
+        if (has(t, "\\b(financial year|fy)\\b") && billNo != null) { note(steps, "billNumber", "(dropped)", "the question says financial year, so this is a year, not a bill"); billNo = null; }
         if (billNo != null && billNo.matches("20\\d\\d-\\d\\d")
                 && billNo.substring(5).equals(String.format("%02d", (Integer.parseInt(billNo.substring(0, 4)) + 1) % 100))) billNo = null;
         // A number after "sap" / "cfms" is a SAP bill number whatever its format; long plain digits after "bill no" are too.
-        String sap = group(t, "\\b(?:sap|cfms)\\s*(?:bill)?\\s*(?:number|no|num|id)?\\s*[:=]?\\s*([0-9][0-9a-z-]{7,})");
-        if (sap != null && sap.equals(billNo)) billNo = null;
-        String seq = group(t, "\\bbill seq(?:uence)? id\\s*[:=]?\\s*(\\d+)");
-        String vendor = group(t, "\\b(?:vendor|contractor)(?: code| id)?\\s*[:=]?\\s*(\\d{10})(?!\\d)");
-        String ddo = group(t, "\\bddo(?: code)?\\s*[:=]?\\s*(\\d{11,})");
-        String sanction = group(t, "\\bsanction(?:ing)? (?:department|dept)(?: id| code)?(?: is)?\\s*[:=]?\\s*(\\d+)");
-        String exec = group(t, "(?<!sanction )(?<!sanctioning )\\b(?:department|dept)(?: id| code)?(?: is)?\\s*[:=]?\\s*(\\d+)");
-        String hoa = group(t, "\\b(?:hoa|head of account)\\s*[:=]?\\s*([0-9][0-9a-z-]{10,})");
-        String billType = group(t, "\\bbill type\\s*[:=]?\\s*(\\d+)");
+        String sap = grab(steps, "sap", t, "\\b(?:sap|cfms)\\s*(?:bill)?\\s*(?:number|no|num|id)?\\s*[:=]?\\s*([0-9][0-9a-z-]{7,})", "number after the word sap or cfms (at least 8 characters)");
+        if (sap != null && sap.equals(billNo)) { note(steps, "billNumber", "(dropped)", "same number was already taken as the SAP bill number"); billNo = null; }
+        String seq = grab(steps, "seq", t, "\\bbill seq(?:uence)? id\\s*[:=]?\\s*(\\d+)", "number after 'bill seq id'");
+        String vendor = grab(steps, "vendor", t, "\\b(?:vendor|contractor)(?: code| id)?\\s*[:=]?\\s*(\\d{10})(?!\\d)", "exactly 10 digits after vendor or contractor");
+        String ddo = grab(steps, "ddo", t, "\\bddo(?: code)?\\s*[:=]?\\s*(\\d{11,})", "at least 11 digits after ddo");
+        String sanction = grab(steps, "sanction", t, "\\bsanction(?:ing)? (?:department|dept)(?: id| code)?(?: is)?\\s*[:=]?\\s*(\\d+)", "number after 'sanction department'");
+        String exec = grab(steps, "exec", t, "(?<!sanction )(?<!sanctioning )\\b(?:department|dept)(?: id| code)?(?: is)?\\s*[:=]?\\s*(\\d+)", "number after 'department' (execution)");
+        String hoa = grab(steps, "hoa", t, "\\b(?:hoa|head of account)\\s*[:=]?\\s*([0-9][0-9a-z-]{10,})", "at least 11 characters after hoa or head of account");
+        String billType = grab(steps, "billType", t, "\\bbill type\\s*[:=]?\\s*(\\d+)", "number after 'bill type'");
         // bill_no can also be plain digits (11 or more): "show bill 202672239673", "bill no 202672239673".
         // Only right after the word "bill", and never a number another rule already used.
         if (billNo == null) {
-            String plain = group(t, "\\bbills?(?:\\s+(?:no|number|num))?\\s*[:=#]?\\s*(\\d{11,})(?![\\d-])");
+            String plain = grab(steps, "billNumber", t, "\\bbills?(?:\\s+(?:no|number|num))?\\s*[:=#]?\\s*(\\d{11,})(?![\\d-])", "11 or more plain digits right after the word bill");
             if (plain != null && !plain.equals(sap) && !plain.equals(ddo) && !plain.equals(vendor)
                     && !plain.equals(hoa) && !plain.equals(seq)) billNo = plain;
         }
+        // keep the letters exactly as typed: the database compares HOA and bill numbers with their capitals
+        billNo = restore(steps, "billNumber", q, billNo); sap = restore(steps, "sap", q, sap); seq = restore(steps, "seq", q, seq);
+        vendor = restore(steps, "vendor", q, vendor); ddo = restore(steps, "ddo", q, ddo); hoa = restore(steps, "hoa", q, hoa);
 
         // ---- names from the database ----
         List<String> ds = districtsIn(t, cat);
@@ -139,8 +151,11 @@ public final class QueryRules {
                 canon(name(q, "\\bfund type\\s+([A-Za-z][\\w-]*)", null), cat.fundTypes())));
         String execName = byName(t, cat.execDepts()), sanName = byName(t, cat.sanctionDepts());
         boolean sanWord = has(t, "\\bsanction");
-        if (sanction == null && sanName != null && (sanWord || execName == null)) sanction = sanName;
-        if (exec == null && execName != null && !(sanWord && sanName != null)) exec = execName;
+        if (sanction == null && sanName != null && (sanWord || execName == null)) { sanction = sanName; note(steps, "sanction", sanName, "a sanction department name from the database list was found in the question"); }
+        if (exec == null && execName != null && !(sanWord && sanName != null)) { exec = execName; note(steps, "exec", execName, "an execution department name from the database list was found in the question"); }
+        note(steps, "district", district, "district name from the database list found in the question");
+        note(steps, "scheme", scheme, "scheme: quoted, found in the database list, or typed after the word scheme");
+        note(steps, "fundType", fundType, "fund type: quoted, found in the database list, or typed after the words fund type");
 
         // ---- amounts ----
         String min = null, max = null;
@@ -155,6 +170,9 @@ public final class QueryRules {
             m = find(t, "(?:\\b(?:below|less than|under|up ?to|at most)|<)\\s*(?:rs\\.?\\s*)?" + num);
             if (m != null) max = amount(m.group(1), m.group(2));
         }
+
+        note(steps, "minAmount", min, "amount words (above, over, more than, between) with lakh / crore / thousand converted to rupees");
+        note(steps, "maxAmount", max, "amount words (below, under, up to, between) with lakh / crore / thousand converted to rupees");
 
         // ---- dates ----
         LocalDate[] range = dates(t, fyS, today);
@@ -178,8 +196,17 @@ public final class QueryRules {
             to = null;
         }
 
+        note(steps, "createdFrom", from, paidDate ? "(paid dates were asked, so the created date keeps its default)" : range != null ? "date words in the question" : pf != null ? "taken from the previous question after checking it is inside this financial year" : "default: start of the current financial year");
+        note(steps, "createdTo", to, range != null && !paidDate ? "date words in the question" : pf != null ? "taken from the previous question after checking it" : "default: today");
+        note(steps, "paidFrom", paidFrom, "dates after the words paid in / paid from");
+        note(steps, "paidTo", paidTo, "dates after the words paid in / paid from");
+
         // ---- status ----
-        List<String> status = status(t);
+        List<String> why = new ArrayList<>();
+        List<String> status = status(t, why);
+        note(steps, "status", status == null ? null : String.join(",", status), why.isEmpty() ? "" : why.get(0));
+        if (status == null) note(steps, "status", pf != null && pf.status() != null && !pf.status().isEmpty() ? String.join(",", pf.status()) + " (inherited)" : null, "no status word, so the earlier status carries over");
+        status = status(t);
         if (status == null) status = pf == null || pf.status() == null ? List.of() : pf.status();
 
         // ---- follow-up inheritance ----
@@ -211,12 +238,15 @@ public final class QueryRules {
         groups = groups.stream().limit(2).toList();
 
         boolean counting = has(g, "\\b(how many|count|number of|total|sum|average|summary|kitne|entha)\\b");
-        String intent;
-        if (has(g, "\\b(compare|comparison|vs|versus)\\b") && groups.isEmpty()) intent = "COMPARE";
-        else if (!groups.isEmpty()) intent = "AGGREGATE";
-        else if (counting) intent = "SUMMARY";
-        else if (prev != null && !wantsRows) intent = prev.intent();
-        else intent = "BILL_DETAILS";
+        String intent, intentWhy;
+        if (has(g, "\\b(compare|comparison|vs|versus)\\b") && groups.isEmpty()) { intent = "COMPARE"; intentWhy = "compare / versus without a grouping"; }
+        else if (!groups.isEmpty()) { intent = "AGGREGATE"; intentWhy = "the question groups by " + groups; }
+        else if (counting) { intent = "SUMMARY"; intentWhy = "a counting word (how many, count, total, sum, summary)"; }
+        else if (prev != null && !wantsRows) { intent = prev.intent(); intentWhy = "same as the previous question"; }
+        else { intent = "BILL_DETAILS"; intentWhy = "no grouping or counting words, so a list of bills"; }
+        note(steps, "groupBy", groups.isEmpty() ? null : String.join(",", groups), "dimension words (by, each, per, wise, top) found in: " + g);
+        note(steps, "chart", chart, "chart words in the question");
+        note(steps, "intent", intent, intentWhy);
         if (intent == null || ("AGGREGATE".equals(intent) && groups.isEmpty())) intent = "BILL_DETAILS";
 
         String responseType = switch (intent) {
@@ -235,6 +265,8 @@ public final class QueryRules {
         Integer wanted = pageSizeOf(t);
         if (wanted == null) wanted = top;
         int pageSize = wanted == null ? 20 : Math.max(1, Math.min(wanted, 100));
+        note(steps, "pageSize", String.valueOf(pageSize), wanted == null ? "default" : "asked for " + wanted + (wanted > 100 ? " (limited to 100)" : ""));
+        note(steps, "page", page == null ? null : page.group(1), "number after the word page");
         if (wanted != null && wanted > 100) warnings.add("PAGE_SIZE_LIMITED_TO_100");
 
         return new AiQueryPlan(intent, "BILL",
@@ -267,14 +299,25 @@ public final class QueryRules {
     // ------------------------------------------------------------------
 
     /** null means the question says nothing about status. */
-    private static List<String> status(String t) {
-        if (has(t, "\\b(remove|clear|without|any)\\b.*\\bstatus\\b( filter)?") && !has(t, "\\bwise\\b")) return List.of();
-        if (has(t, "\\bpaid\\s*(and|vs\\.?|versus|or|&|,)\\s*unpaid\\b|\\bunpaid\\s*(and|vs\\.?|versus|or|&|,)\\s*paid\\b")) return List.of();
-        if (has(t, "\\b(unpaid|wfc|pend\\w*ng|waiting for payment|yet to be paid)\\b|\\bnot (yet )?(been )?paid\\b")) return List.of("UNPAID");
-        if (has(t, "\\bin ?process\\b|\\bunapproved\\b|\\bnot (yet )?(been )?approved\\b")) return List.of("INPROCESS");
-        if (has(t, "\\bpaid\\b")) return List.of("PAID");
-        if (has(t, "\\bapproved\\b")) return List.of("APPROVED");
-        if (has(t, "\\bgenerated\\b(?! (in|on|between|since|before|today|yesterday|this|last)\\b)")) return List.of("GENERATED");
+    private static List<String> status(String t) { return status(t, new ArrayList<>()); }
+
+    private static List<String> status(String t, List<String> why) {
+        String[][] rules = {
+                {"\\b(remove|clear|without|any)\\b.*\\bstatus\\b( filter)?", "NONE", "asks to remove the status filter"},
+                {"\\bpaid\\s*(and|vs\\.?|versus|or|&|,)\\s*unpaid\\b|\\bunpaid\\s*(and|vs\\.?|versus|or|&|,)\\s*paid\\b", "NONE", "mentions both paid and unpaid, so no status filter"},
+                {"\\b(unpaid|wfc|pend\\w*ng|waiting for payment|yet to be paid)\\b|\\bnot (yet )?(been )?paid\\b", "UNPAID", "means approved but not paid"},
+                {"\\bin ?process\\b|\\bunapproved\\b|\\bnot (yet )?(been )?approved\\b", "INPROCESS", "means still in process"},
+                {"\\bpaid\\b", "PAID", "means paid"},
+                {"\\bapproved\\b", "APPROVED", "means approved"},
+                {"\\bgenerated\\b(?! (in|on|between|since|before|today|yesterday|this|last)\\b)", "GENERATED", "means generated"}};
+        for (String[] r : rules) {
+            if (r[0].startsWith("\\b(remove") && has(t, "\\bwise\\b")) continue;
+            Matcher m = find(t, r[0]);
+            if (m != null) {
+                why.add("matched \"" + m.group().trim() + "\" which " + r[2]);
+                return r[1].equals("NONE") ? List.of() : List.of(r[1]);
+            }
+        }
         return null;
     }
 
@@ -468,6 +511,31 @@ public final class QueryRules {
         while (m.find()) out.add(m.group(1));
         return out;
     }
+    private static void note(List<Map<String, String>> steps, String field, String value, String because) {
+        if (steps != null && value != null) steps.add(Map.of("field", field, "value", value, "because", because));
+    }
+
+    /** Like group(), and records the words that matched and why that rule took them. */
+    private static String grab(List<Map<String, String>> steps, String field, String text, String regex, String rule) {
+        Matcher m = find(text, regex);
+        if (m == null) return null;
+        note(steps, field, m.group(1), "matched \"" + m.group().trim() + "\": " + rule);
+        return m.group(1);
+    }
+
+    private static String restore(List<Map<String, String>> steps, String field, String question, String value) {
+        String typed = original(question, value);
+        if (typed != null && !typed.equals(value)) note(steps, field, typed, "capitals restored exactly as typed (this is the value sent to the database)");
+        return typed;
+    }
+
+    /** The same text as typed (capitals included), found case-insensitively in the original question. */
+    private static String original(String question, String value) {
+        if (value == null) return null;
+        Matcher m = Pattern.compile(Pattern.quote(value), Pattern.CASE_INSENSITIVE).matcher(question);
+        return m.find() ? m.group() : value;
+    }
+
     private static String or(String a, String b) { return a != null ? a : b; }
     private static String str(LocalDate d) { return d == null ? null : d.toString(); }
 }
