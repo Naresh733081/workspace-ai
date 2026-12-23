@@ -72,7 +72,7 @@ public class AiBillRepository {
         MapSqlParameterSource params = new MapSqlParameterSource();
         appendFilters(sql, params, plan);
         sql.append(" ORDER BY ").append(detailOrder(plan.sort())).append(" ")
-                .append(direction(plan.sort())).append(" NULLS LAST LIMIT :limit OFFSET :offset");
+                .append(direction(plan.sort())).append(" NULLS LAST, bill_no DESC LIMIT :limit OFFSET :offset");
         params.addValue("limit", Math.min(pageSize, MAX_PAGE_SIZE));
         params.addValue("offset", page * Math.min(pageSize, MAX_PAGE_SIZE));
         return new SqlSpec("details", sql.toString(), params.getValues());
