@@ -2,23 +2,40 @@ package com.example.workspace.ai.ai;
 
 import java.time.LocalDate;
 import java.util.*;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Finds words the rules did not understand (so we ask instead of guessing) and builds clickable follow-ups. */
 public final class AnswerGuard {
     private AnswerGuard() { }
 
-    private static final Pattern KNOWN = Pattern.compile("^(show|list|fetch|display|get|give|send|me|us|the|a|an|of|for|in|on|to|from|with|and|or|by|is|are|was|were|be|been|all|any|that|this|those|these|them|it|only|now|also|what|which|how|many|much|total|count|number|sum|amounts?|bills?|paid|unpaid|pending|approved|generated|process|inprocess|ddos?|code|id|departments?|dept|execution|executing|exec|sanction|sanctioning|districts?|schemes?|fund|types?|hoa|head|account|vendor|contractor|status|wise|each|per|against|group|grouped|distribution|breakdown|chart|pie|bar|line|trend|monthly|months?|top|highest|lowest|most|least|rank|ranking|bottom|compare|comparison|vs|versus|above|over|below|under|more|less|than|between|at|upto|up|lakhs?|lacs?|crores?|cr|thousand|k|rs|today|yesterday|last|this|week|days?|past|first|second|third|fourth|quarter|q[1-4]|not|yet|waiting|payment|wfc|pend\\w*ng|seq|sequence|sap|page|remove|clear|filter|about|same|net|gross|deductions?|records?|details?|please|can|you|billno|billnum|billnumber|no|num|cfms|as|into|i|want|see|need|my|our|would|like|tell|find|check|whether|if|but|so|then|kitne|entha|dikhao|chupinchandi|jan\\w*|feb\\w*|mar\\w*|apr\\w*|may|june?|july?|aug\\w*|sep\\w*|oct\\w*|nov\\w*|dec\\w*|date|dates|created|raised|financial|year|fy|summary|ones?|have|has|do|does|there|where|when|made|done|pay|rupees?|inr|s)$");
+    private static final Pattern KNOWN = Pattern.compile("^(show|list|fetch|display|get|give|send|me|us|the|a|an|of|for|in|on|to|from|with|and|or|by|is|are|was|were|be|been|all|any|that|this|those|these|them|it|only|now|also|what|which|how|many|much|total|count|number|sum|amounts?|bills?|paid|unpaid|pending|approved|generated|process|inprocess|ddos?|code|id|departments?|dept|execution|executing|exec|sanction|sanctioning|districts?|schemes?|fund|types?|hoa|head|account|vendor|contractor|status|wise|each|per|against|group|grouped|distribution|breakdown|chart|pie|bar|line|trend|monthly|months?|top|highest|lowest|most|least|rank|ranking|bottom|compare|comparison|vs|versus|above|over|below|under|more|less|than|between|at|upto|up|lakhs?|lacs?|crores?|cr|thousand|k|rs|today|yesterday|last|this|week|days?|past|first|second|third|fourth|quarter|q[1-4]|not|yet|waiting|payment|wfc|pend\\w*ng|seq|sequence|sap|page|remove|clear|filter|about|same|net|gross|deductions?|records?|details?|please|can|you|hain|hai|batao|mujhe|sabhi|koncham|cheppandi|ivvandi|could|would|should|kind|kindly|enough|still|really|just|very|actually|thanks|thank|ok|okay|hi|hello|hey|pls|plz|currently|latest|recent|newest|oldest|earliest|since|before|after|until|till|onwards|onward|billno|billnum|billnumber|no|num|cfms|as|into|i|want|see|need|my|our|would|like|tell|find|check|whether|if|but|so|then|kitne|entha|dikhao|chupinchandi|jan\\w*|feb\\w*|mar\\w*|apr\\w*|may|june?|july?|aug\\w*|sep\\w*|oct\\w*|nov\\w*|dec\\w*|date|dates|created|raised|financial|year|fy|summary|ones?|have|has|do|does|there|where|when|made|done|pay|rupees?|inr|s)$");
 
-    /** Words in the question that matched no filter, value or known term. */
-    public static List<String> leftover(String question, AiQueryPlan plan, Collection<String> districts) {
-        String t = " " + question.toLowerCase() + " ";
-        for (String d : districts) if (d != null && !d.isBlank()) t = t.replace(d.toLowerCase(), " ");
+    /** Words and numbers in the question that no rule used. Anything returned here means "ask, don't guess". */
+    public static List<String> leftover(String question, AiQueryPlan plan, Collection<String> names) {
+        String t = " " + question.toLowerCase().replaceAll("(?<=\\d),(?=\\d)", "") + " ";
+        for (String n : names.stream().filter(n -> n != null && !n.isBlank()).sorted(Comparator.comparingInt(String::length).reversed()).toList())
+            t = t.replace(n.trim().toLowerCase(), " ");
+        List<String> used = new ArrayList<>();
         AiQueryPlan.Filters f = plan.filters();
-        for (String v : new String[]{f.scheme(), f.fundType()}) if (v != null) t = t.replace(v.toLowerCase(), " ");
-        t = t.replaceAll("[0-9][0-9a-z.,/-]*", " ");
+        Collections.addAll(used, f.district(), f.ddo(), f.executingDepartment(), f.sanctionDepartment(), f.scheme(), f.fundType(),
+                f.billType(), f.hoa(), f.vendorCode(), f.minAmount(), f.maxAmount());
+        if (plan.identifiers() != null) Collections.addAll(used, plan.identifiers().billNumber(), plan.identifiers().sapBillNumber(), plan.identifiers().billSeqId());
+        for (String v : used.stream().filter(v -> v != null && !v.isBlank()).sorted(Comparator.comparingInt(String::length).reversed()).toList())
+            t = t.replace(v.toLowerCase(), " ");
+        String month = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*";
+        for (String r : new String[]{
+                "\\d{4}-\\d{2}-\\d{2}", "\\d{1,2}[-/]\\d{1,2}[-/]\\d{4}",
+                "\\d{1,2}(?:st|nd|rd|th)?\\s+" + month + "(?:\\s+20\\d\\d)?", month + "\\s+\\d{1,2}(?:st|nd|rd|th)?\\b",
+                "(?:financial year|fy)\\s*20\\d\\d(?:-\\d\\d)?", "\\b20\\d\\d-\\d\\d\\b",
+                "\\d+(?:\\.\\d+)?\\s*(?:lakhs?|lacs?|crores?|cr|thousand|k)\\b",
+                "\\b(?:top|lowest|bottom|highest|latest|first|last|past)\\s+\\d+", "\\bpage\\s+\\d+", "\\bq[1-4]\\b"}) {
+            t = t.replaceAll(r, " ");
+        }
         Set<String> out = new LinkedHashSet<>();
-        for (String w : t.split("[^a-z]+")) if (w.length() > 1 && !KNOWN.matcher(w).matches()) out.add(w);
+        Matcher nums = Pattern.compile("\\d+").matcher(t);
+        while (nums.find()) out.add(nums.group());
+        for (String w : t.replaceAll("[0-9]+", " ").split("[^a-z]+")) if (w.length() > 1 && !KNOWN.matcher(w).matches()) out.add(w);
         return new ArrayList<>(out);
     }
 
