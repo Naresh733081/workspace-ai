@@ -19,6 +19,7 @@ public record BillPlan(
         String scheme,
         String fundType,
         String headOfAccount,
+        String billType,            // main_type code or main_type_desc name
         String dateField,           // CREATED, APPROVED or PAYMENT
         String fromDate,
         String toDate,
@@ -50,6 +51,7 @@ public record BillPlan(
         scheme = clean(scheme);
         fundType = clean(fundType);
         headOfAccount = clean(headOfAccount);
+        billType = clean(billType);
         dateField = clean(dateField);
         fromDate = clean(fromDate);
         toDate = clean(toDate);
@@ -69,7 +71,7 @@ public record BillPlan(
     public BillPlan corrected(String message, String view, List<String> extraFields, String chart,
                               List<String> followUps, int page, int pageSize) {
         return new BillPlan(clarification, message, view, status, billNumber, sapBillNumber, contractor,
-                executingDepartment, sanctionDepartment, district, ddo, scheme, fundType, headOfAccount, dateField,
+                executingDepartment, sanctionDepartment, district, ddo, scheme, fundType, headOfAccount, billType, dateField,
                 fromDate, toDate, minAmount, maxAmount, groupBy, extraFields, sortBy, sortDirection, topN, chart,
                 followUps, page, pageSize);
     }

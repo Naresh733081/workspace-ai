@@ -49,6 +49,8 @@ public class GoogleAiSqlService {
               UNPAID = unpaid, WFC, waiting for fund clearance, awaiting payment
               For "paid versus unpaid" leave status null; grouped and summary results already contain both.
             billNumber, sapBillNumber, headOfAccount: exactly as typed
+            billType: the kind of bill, for example land acquisition or capital. Give the name in English with
+              the spelling corrected and without the word "bills", or the code if the user gave a code.
             contractor: contractor or vendor ID only. If the user gives only a name, ask for the ID in clarification.
             executingDepartment, sanctionDepartment, district, ddo, scheme, fundType:
               the name or code as the user gave it, always in English letters. If it was written or spoken
@@ -308,7 +310,8 @@ public class GoogleAiSqlService {
                 new Lookup("district", "district", "dist_name", plan.district(), catalog.districts()),
                 new Lookup("ddo", "DDO", "bill_ddocode", plan.ddo(), catalog.ddos()),
                 new Lookup("scheme", "scheme", "TRIM(scheme)", plan.scheme(), catalog.schemes()),
-                new Lookup("fundType", "fund type", "sub_scheme", plan.fundType(), catalog.fundTypes()));
+                new Lookup("fundType", "fund type", "sub_scheme", plan.fundType(), catalog.fundTypes()),
+                new Lookup("billType", "bill type", "main_type", plan.billType(), catalog.billTypes()));
 
         Map<String, Collection<Object>> lookups = new LinkedHashMap<>();
         for (Lookup lookup : requested) {
@@ -332,8 +335,13 @@ public class GoogleAiSqlService {
                 String message = matchedNames.isEmpty()
                         ? "I couldn't find a " + lookup.label() + " called \"" + lookup.typed() + "\". Please check the name."
                         : "More than one " + lookup.label() + " matches. Which one do you mean?";
-                return clarification(conversationId, plan, message, lookup.field(),
-                        matchedNames.stream().limit(5).toList(), audit);
+                List<String> choices = matchedNames.stream().limit(5).toList();
+                // There are only a few bill types, so show them when the name is unknown.
+                if (matchedNames.isEmpty() && lookup.field().equals("billType")) {
+                    choices = lookup.names().values().stream().map(String::trim).distinct().sorted().limit(10).toList();
+                    message += " These are the available types.";
+                }
+                return clarification(conversationId, plan, message, lookup.field(), choices, audit);
             }
             lookups.put(lookup.column(), matches.stream().map(Map.Entry::getKey).toList());
         }
