@@ -89,11 +89,14 @@ public class GoogleAiClient {
                 int start = text.indexOf("{");
                 int end = text.lastIndexOf("}");
                 if (start < 0 || end < start) throw new AiModelException("Google AI did not return a JSON object");
-                return new Reply(objectMapper.readTree(text.substring(start, end + 1)), model);
+                JsonNode json = objectMapper.readTree(text.substring(start, end + 1));
+                attempt.remove("rawResponse");      // the parsed plan is audited separately
+                return new Reply(json, model);
             } catch (RestClientResponseException ex) {
                 int status = ex.getStatusCode().value();
                 attempt.put("httpStatus", status);
-                attempt.put("error", ex.getResponseBodyAsString());
+                String errorBody = ex.getResponseBodyAsString();
+                attempt.put("error", errorBody.substring(0, Math.min(errorBody.length(), 500)));
                 if (status != 429 && status != 503) {
                     throw new AiModelException("Google AI request failed with HTTP " + status, ex);
                 }

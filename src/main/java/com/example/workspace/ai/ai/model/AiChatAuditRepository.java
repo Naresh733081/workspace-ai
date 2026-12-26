@@ -23,10 +23,10 @@ import java.util.stream.Collectors;
 public class AiChatAuditRepository {
     private static final Logger log = LoggerFactory.getLogger(AiChatAuditRepository.class);
     private static final List<String> TEXT_COLUMNS = List.of(
-            "request_id", "conversation_id", "username", "question", "previous_state", "model", "generated_sql",
+            "conversation_id", "username", "source", "question", "previous_state", "model", "generated_sql",
             "count_sql", "row_count", "total_records", "status", "error", "duration_ms");
     private static final List<String> JSON_COLUMNS = List.of(
-            "attempts", "model_plan", "final_plan", "overrides", "sql_params", "response");
+            "attempts", "model_plan", "final_plan", "overrides", "sql_params");
     private static final String INSERT = "INSERT INTO works.ai_chat_audit ("
             + String.join(", ", TEXT_COLUMNS) + ", " + String.join(", ", JSON_COLUMNS) + ") VALUES ("
             + TEXT_COLUMNS.stream().map(column -> ":" + column).collect(Collectors.joining(", ")) + ", "
@@ -49,7 +49,7 @@ public class AiChatAuditRepository {
         try {
             writer.execute(() -> insert(entry));
         } catch (RejectedExecutionException ex) {
-            log.error("AI audit queue is full, dropped requestId={}", entry.get("request_id"));
+            log.error("AI audit queue is full, dropped conversationId={}", entry.get("conversation_id"));
         }
     }
 
@@ -69,7 +69,7 @@ public class AiChatAuditRepository {
             }
             jdbc.update(INSERT, params);
         } catch (Exception ex) {
-            log.error("Could not save AI audit, requestId={}", entry.get("request_id"), ex);
+            log.error("Could not save AI audit, conversationId={}", entry.get("conversation_id"), ex);
         }
     }
 }

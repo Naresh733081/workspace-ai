@@ -169,7 +169,7 @@ public class GoogleAiBillRepository {
             params.addValue("headOfAccount", plan.headOfAccount());
         }
         if (plan.contractor() != null) {
-            where.append(" AND (contractor_id = :contractor OR contractor_name ILIKE '%' || :contractor || '%')");
+            where.append(" AND contractor_id LIKE '%' || :contractor || '%'");
             params.addValue("contractor", plan.contractor());
         }
         if (plan.minAmount() != null) {
