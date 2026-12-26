@@ -68,7 +68,8 @@ public class GoogleAiBillRepository {
     /** Names that exist in the table, keyed by the value used to filter. */
     public record Catalog(Map<Object, String> executingDepartments, Map<Object, String> sanctionDepartments,
                           Map<Object, String> districts, Map<Object, String> ddos,
-                          Map<Object, String> schemes, Map<Object, String> fundTypes) { }
+                          Map<Object, String> schemes, Map<Object, String> fundTypes,
+                          Map<Object, String> billTypes) { }
 
     public record Result(List<Map<String, Object>> rows, long total) { }
 
@@ -90,7 +91,8 @@ public class GoogleAiBillRepository {
                     names("dist_name", "dist_name"),
                     names("bill_ddocode", "bill_ddo_name"),
                     names("TRIM(scheme)", "TRIM(scheme)"),
-                    names("sub_scheme", "sub_scheme"));
+                    names("sub_scheme", "sub_scheme"),
+                    names("main_type", "main_type_desc"));      // main_type is varchar, so it is compared as text
             catalogLoadedAt = Instant.now();
         }
         return catalog;
