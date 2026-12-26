@@ -30,6 +30,7 @@ public record BillPlan(
         String sortDirection,
         Integer topN,
         String chart,               // BAR_CHART, PIE_CHART or LINE_CHART
+        List<String> followUps,     // next questions suggested by the model
         Integer page,
         Integer pageSize) {
 
@@ -57,6 +58,7 @@ public record BillPlan(
         chart = clean(chart);
         groupBy = groupBy == null ? List.of() : groupBy;
         extraFields = extraFields == null ? List.of() : extraFields;
+        followUps = followUps == null ? List.of() : followUps;
     }
 
     private static String clean(String value) {
@@ -65,10 +67,10 @@ public record BillPlan(
 
     /** A copy with the values the server is allowed to correct. */
     public BillPlan corrected(String message, String view, List<String> extraFields, String chart,
-                              int page, int pageSize) {
+                              List<String> followUps, int page, int pageSize) {
         return new BillPlan(clarification, message, view, status, billNumber, sapBillNumber, contractor,
                 executingDepartment, sanctionDepartment, district, ddo, scheme, fundType, headOfAccount, dateField,
                 fromDate, toDate, minAmount, maxAmount, groupBy, extraFields, sortBy, sortDirection, topN, chart,
-                page, pageSize);
+                followUps, page, pageSize);
     }
 }

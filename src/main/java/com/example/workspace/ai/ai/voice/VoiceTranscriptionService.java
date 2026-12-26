@@ -19,21 +19,24 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 
 @Service
 @ConditionalOnProperty(name = "app.ai.model.enabled", havingValue = "true")
 public class VoiceTranscriptionService {
     private static final Logger log = LoggerFactory.getLogger(VoiceTranscriptionService.class);
     private static final Logger trace = LoggerFactory.getLogger("ai.trace");
-    private static final long MAX_AUDIO_BYTES = 5 * 1024 * 1024;
+    private static final long MAX_AUDIO_BYTES = 2 * 1024 * 1024;
     private static final int ATTEMPTS_PER_MODEL = 2;
     private static final Set<Integer> TEMPORARY_FAILURES = Set.of(429, 502, 503, 504);
     // Browser recording type -> type accepted by Gemini. Safari records audio/mp4.
     private static final Map<String, String> AUDIO_TYPES = Map.of(
             "audio/webm", "audio/webm", "audio/ogg", "audio/ogg", "audio/mp4", "audio/m4a",
             "audio/m4a", "audio/m4a", "audio/wav", "audio/wav", "audio/mpeg", "audio/mpeg");
-    private static final String PROMPT = "Transcribe the audio accurately. Return only the transcribed text.";
+    private static final String PROMPT = """
+            Transcribe the audio in the language that is spoken. Do not translate.
+            Keep English words and terms such as DDO, HOA, MBook, NIDHI, CFMS, SAP and WFC in English.
+            Write numbers and bill numbers as digits. If there is no speech, return nothing.
+            """;
 
     /** {@code text} is empty when nothing could be transcribed; {@code message} then says why. */
     public record Transcription(String text, String message) { }
@@ -45,7 +48,7 @@ public class VoiceTranscriptionService {
 
     public VoiceTranscriptionService(RestClient googleAiRestClient, AiModelProperties properties,
                                      AiChatAuditRepository auditRepository,
-                                     @Value("${app.ai.voice.models:gemini-transcribe-1,gemini-3.5-transcribe,gemini-3.5-flash-lite}")
+                                     @Value("${app.ai.voice.models:gemini-transcribe-1,gemini-3.5-flash-lite}")
                                      List<String> models) {
         this.client = googleAiRestClient;
         this.properties = properties;
@@ -64,7 +67,6 @@ public class VoiceTranscriptionService {
         }
 
         long started = System.currentTimeMillis();
-        String requestId = UUID.randomUUID().toString();
         List<Map<String, Object>> attempts = new ArrayList<>();
         String text = "";
         String model = null;
@@ -95,7 +97,6 @@ public class VoiceTranscriptionService {
                                 .body(body)
                                 .retrieve()
                                 .body(JsonNode.class);
-                        attempt.put("response", response);
                         StringBuilder transcript = new StringBuilder();
                         if (response != null) {
                             for (JsonNode part : response.path("candidates").path(0).path("content").path("parts")) {
@@ -110,13 +111,14 @@ public class VoiceTranscriptionService {
                     } catch (RestClientResponseException ex) {
                         httpStatus = ex.getStatusCode().value();
                         attempt.put("httpStatus", httpStatus);
-                        attempt.put("error", ex.getResponseBodyAsString());
+                        String errorBody = ex.getResponseBodyAsString();
+                        attempt.put("error", errorBody.substring(0, Math.min(errorBody.length(), 500)));
                     } catch (RestClientException ex) {
                         attempt.put("error", ex.toString());
                         stop = true;    // timeouts and network errors would only keep the user waiting
                         break;
                     } finally {
-                        trace.info("VOICE requestId={} attempt={}", requestId, attempt);
+                        trace.info("VOICE conversationId={} attempt={}", conversationId, attempt);
                     }
 
                     if (httpStatus == 404) break;                   // model not available for this key
@@ -135,19 +137,18 @@ public class VoiceTranscriptionService {
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
         } catch (RuntimeException ex) {
-            log.error("Transcription failed, requestId={}", requestId, ex);
+            log.error("Transcription failed, conversationId={}", conversationId, ex);
         }
 
         // The audio itself is not stored.
         Map<String, Object> audit = new LinkedHashMap<>();
-        audit.put("request_id", requestId);
         audit.put("conversation_id", conversationId);
         audit.put("username", username);
         audit.put("question", text);
         audit.put("model", model);
         audit.put("attempts", attempts);
         audit.put("status", status);
-        audit.put("response", Map.of("source", "voice", "bytes", audio.length, "type", type));
+        audit.put("source", "VOICE");
         audit.put("duration_ms", System.currentTimeMillis() - started);
         auditRepository.save(audit);
 
