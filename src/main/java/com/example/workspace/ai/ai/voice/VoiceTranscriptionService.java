@@ -1,12 +1,12 @@
 package com.example.workspace.ai.ai.voice;
 
-import com.example.workspace.ai.ai.model.AiChatAuditRepository;
+import com.example.workspace.ai.ai.model.AiModelChatAuditRepository;
 import com.example.workspace.ai.ai.model.AiModelProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -21,7 +21,7 @@ import java.util.Map;
 import java.util.Set;
 
 @Service
-@ConditionalOnProperty(name = "app.ai.model.enabled", havingValue = "true")
+@ConditionalOnExpression("'${app.ai.model.enabled:false}' == 'true' && '${app.ai.model.provider:google}' == 'google'")
 public class VoiceTranscriptionService {
     private static final Logger log = LoggerFactory.getLogger(VoiceTranscriptionService.class);
     private static final Logger trace = LoggerFactory.getLogger("ai.trace");
@@ -43,11 +43,11 @@ public class VoiceTranscriptionService {
 
     private final RestClient client;
     private final AiModelProperties properties;
-    private final AiChatAuditRepository auditRepository;
+    private final AiModelChatAuditRepository auditRepository;
     private final List<String> models;
 
     public VoiceTranscriptionService(RestClient googleAiRestClient, AiModelProperties properties,
-                                     AiChatAuditRepository auditRepository,
+                                     AiModelChatAuditRepository auditRepository,
                                      @Value("${app.ai.voice.models:gemini-transcribe-1,gemini-3.5-flash-lite}")
                                      List<String> models) {
         this.client = googleAiRestClient;

@@ -20,8 +20,8 @@ import java.util.stream.Collectors;
 
 @Repository
 @ConditionalOnProperty(name = "app.ai.model.enabled", havingValue = "true")
-public class AiChatAuditRepository {
-    private static final Logger log = LoggerFactory.getLogger(AiChatAuditRepository.class);
+public class AiModelChatAuditRepository {
+    private static final Logger log = LoggerFactory.getLogger(AiModelChatAuditRepository.class);
     private static final List<String> TEXT_COLUMNS = List.of(
             "conversation_id", "username", "source", "question", "previous_state", "model", "generated_sql",
             "count_sql", "row_count", "total_records", "status", "error", "duration_ms");
@@ -39,7 +39,7 @@ public class AiChatAuditRepository {
     private final NamedParameterJdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
 
-    public AiChatAuditRepository(NamedParameterJdbcTemplate jdbc, ObjectMapper objectMapper) {
+    public AiModelChatAuditRepository(NamedParameterJdbcTemplate jdbc, ObjectMapper objectMapper) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
     }

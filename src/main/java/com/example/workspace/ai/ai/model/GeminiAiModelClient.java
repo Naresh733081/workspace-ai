@@ -5,7 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -18,25 +18,16 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 @Component
-@ConditionalOnProperty(name = "app.ai.model.enabled", havingValue = "true")
-public class GoogleAiClient {
+@ConditionalOnExpression("'${app.ai.model.enabled:false}' == 'true' && '${app.ai.model.provider:google}' == 'google'")
+public class GeminiAiModelClient implements AiModelClient {
     private static final Logger trace = LoggerFactory.getLogger("ai.trace");
-
-    public record Reply(JsonNode json, String model) { }
-
-    /** Every configured model answered 429 (rate limit) or 503 (overloaded). */
-    public static class ModelBusyException extends AiModelException {
-        public ModelBusyException() {
-            super("All Google AI models are busy");
-        }
-    }
 
     private final RestClient client;
     private final AiModelProperties properties;
     private final ObjectMapper objectMapper;
     private final List<String> fallbackModels;
 
-    public GoogleAiClient(RestClient googleAiRestClient, AiModelProperties properties, ObjectMapper objectMapper,
+    public GeminiAiModelClient(RestClient googleAiRestClient, AiModelProperties properties, ObjectMapper objectMapper,
                           @Value("${app.ai.model.fallback-models:}") List<String> fallbackModels) {
         this.client = googleAiRestClient;
         this.properties = properties;
@@ -45,7 +36,13 @@ public class GoogleAiClient {
     }
 
     /** Tries up to three models. Each try is added to {@code attempts}, including failed ones. */
-    public Reply generateJson(String systemInstruction, String userPrompt, List<Map<String, Object>> attempts) {
+    @Override
+    public String provider() {
+        return "google";
+    }
+
+    @Override
+    public AiModelClient.Reply generateJson(String systemInstruction, String userPrompt, List<Map<String, Object>> attempts) {
         if (properties.apiKey() == null || properties.apiKey().isBlank()) {
             throw new AiModelException("GOOGLE_AI_API_KEY is not configured");
         }
@@ -91,7 +88,7 @@ public class GoogleAiClient {
                 if (start < 0 || end < start) throw new AiModelException("Google AI did not return a JSON object");
                 JsonNode json = objectMapper.readTree(text.substring(start, end + 1));
                 attempt.remove("rawResponse");      // the parsed plan is audited separately
-                return new Reply(json, model);
+                return new AiModelClient.Reply(json, model);
             } catch (RestClientResponseException ex) {
                 int status = ex.getStatusCode().value();
                 attempt.put("httpStatus", status);
@@ -108,6 +105,6 @@ public class GoogleAiClient {
                 trace.info("MODEL {}", attempt);
             }
         }
-        throw new ModelBusyException();
+        throw new AiModelClient.ModelBusyException();
     }
 }

@@ -1,5 +1,5 @@
-package com.example.workspace.ai.ai;
+package com.example.workspace.ai.ai.model;
 
-public enum AiResponseType {
+public enum AiModelChatResponseType {
     TEXT, SUMMARY, DETAIL, TABLE, BAR_CHART, PIE_CHART, LINE_CHART, COMPARISON, KPI, CLARIFICATION
 }

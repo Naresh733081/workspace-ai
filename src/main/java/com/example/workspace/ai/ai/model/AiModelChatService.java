@@ -1,8 +1,5 @@
 package com.example.workspace.ai.ai.model;
 
-import com.example.workspace.ai.ai.AiChatRequest;
-import com.example.workspace.ai.ai.AiResponse;
-import com.example.workspace.ai.ai.AiResponseType;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -11,7 +8,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
@@ -28,13 +25,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Service
-@ConditionalOnProperty(name = "app.ai.model.enabled", havingValue = "true")
-public class GoogleAiSqlService {
-    private static final Logger log = LoggerFactory.getLogger(GoogleAiSqlService.class);
+@ConditionalOnExpression("'${app.ai.model.enabled:false}' == 'true' && ('${app.ai.model.provider:google}' == 'google' || '${app.ai.model.provider:google}' == 'ollama')")
+public class AiModelChatService {
+    private static final Logger log = LoggerFactory.getLogger(AiModelChatService.class);
     private static final Logger trace = LoggerFactory.getLogger("ai.trace");
     private static final String SYSTEM_PROMPT = """
             You turn a question about Works Bills into a JSON query plan. You never write SQL.
             Return one JSON object with these keys. Use null for anything the user did not ask for.
+            Always include all 29 keys, even when the value is null.
 
             message: one short friendly sentence saying what is being shown, for example
               "Here are the unpaid bills by department." You have not seen the data, so never state
@@ -48,10 +46,20 @@ public class GoogleAiSqlService {
               PAID = paid bills
               UNPAID = unpaid, WFC, waiting for fund clearance, awaiting payment
               For "paid versus unpaid" leave status null; grouped and summary results already contain both.
-            billNumber, sapBillNumber, headOfAccount: exactly as typed
+            billNumber, sapBillNumber, headOfAccount: exactly as typed otherwise null
             billType: the kind of bill, for example land acquisition or capital. Give the name in English with
               the spelling corrected and without the word "bills", or the code if the user gave a code.
             contractor: contractor or vendor ID only. If the user gives only a name, ask for the ID in clarification.
+            Important distinction:
+            - Requesting contractor/vendor/beneficiary details means
+              extraFields must contain CONTRACTOR.
+            - Providing a contractor/vendor/beneficiary ID means
+              contractor must contain that ID.
+            - Providing an ID does not automatically mean CONTRACTOR
+              should be included in extraFields.
+            - Requesting details does not mean contractor should contain
+              a placeholder ID or name.
+            - Never invent contractor IDs.
             executingDepartment, sanctionDepartment, district, ddo, scheme, fundType:
               the name or code as the user gave it, always in English letters. If it was written or spoken
               in Telugu or another script, give its usual English spelling. The server finds the matching ID.
@@ -86,14 +94,14 @@ public class GoogleAiSqlService {
     private static final int MAX_PAGE_SIZE = 100;
     private static final Pattern NUMBER = Pattern.compile("\\d+");
 
-    private final GoogleAiClient client;
+    private final AiModelClient client;
     private final ObjectMapper objectMapper;
-    private final GoogleAiBillRepository repository;
-    private final AiChatAuditRepository auditRepository;
+    private final AiModelBillRepository repository;
+    private final AiModelChatAuditRepository auditRepository;
     private final int defaultPageSize;
 
-    public GoogleAiSqlService(GoogleAiClient client, ObjectMapper objectMapper, AiModelProperties properties,
-                              GoogleAiBillRepository repository, AiChatAuditRepository auditRepository) {
+    public AiModelChatService(AiModelClient client, ObjectMapper objectMapper, AiModelProperties properties,
+                              AiModelBillRepository repository, AiModelChatAuditRepository auditRepository) {
         this.client = client;
         this.objectMapper = objectMapper;
         this.repository = repository;
@@ -102,7 +110,7 @@ public class GoogleAiSqlService {
     }
 
     /** Always returns a chat response. Failures become a friendly message; the details go to the log and audit. */
-    public AiResponse answer(AiChatRequest request, HttpServletRequest httpRequest) {
+    public AiModelChatResponse answer(AiModelChatRequest request, HttpServletRequest httpRequest) {
         long started = System.currentTimeMillis();
         String conversationId = request.conversationId() == null || request.conversationId().isBlank()
                 ? UUID.randomUUID().toString() : request.conversationId();
@@ -120,13 +128,13 @@ public class GoogleAiSqlService {
         MDC.put("conv", conversationId);
         try {
             trace.info("REQUEST question={} previousState={}", request.question(), request.queryState());
-            AiResponse response;
+            AiModelChatResponse response;
             Exception failure = null;
             String status = null;
             String message = null;
             try {
                 response = process(conversationId, request, audit, attempts, overrides);
-            } catch (GoogleAiClient.ModelBusyException ex) {
+            } catch (AiModelClient.ModelBusyException ex) {
                 failure = ex;
                 status = "MODEL_BUSY";
                 message = "The AI service is very busy right now. Please try again in a minute.";
@@ -161,9 +169,9 @@ public class GoogleAiSqlService {
                 // No queryState here: the client keeps the one it already has.
                 Map<String, Object> summary = new LinkedHashMap<>();
                 summary.put("followUps", List.of(Map.of("label", "Try again", "prompt", request.question())));
-                response = new AiResponse(conversationId, AiResponseType.TEXT, "Unable to answer",
+                response = new AiModelChatResponse(conversationId, AiModelChatResponseType.TEXT, "Unable to answer",
                         message, null, summary, null,
-                        new AiResponse.QueryMetadata(status, "BILL", List.of(), List.of(), null, null),
+                        new AiModelChatResponse.QueryMetadata(status, "BILL", List.of(), List.of(), null, null),
                         List.of(), true);
             }
 
@@ -177,7 +185,7 @@ public class GoogleAiSqlService {
         }
     }
 
-    private AiResponse process(String conversationId, AiChatRequest request, Map<String, Object> audit,
+    private AiModelChatResponse process(String conversationId, AiModelChatRequest request, Map<String, Object> audit,
                                List<Map<String, Object>> attempts, List<String> overrides) {
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
         LocalDate yearStart = LocalDate.of(today.getMonthValue() >= 4 ? today.getYear() : today.getYear() - 1, 4, 1);
@@ -220,7 +228,7 @@ public class GoogleAiSqlService {
                 sentence = plan.message();
                 suggestions = plan.followUps();
             } else {
-                GoogleAiClient.Reply reply = client.generateJson(SYSTEM_PROMPT, """
+                AiModelClient.Reply reply = client.generateJson(SYSTEM_PROMPT, """
                         Today: %s
                         Current financial year started: %s
                         Previous plan: %s
@@ -253,7 +261,7 @@ public class GoogleAiSqlService {
             view = "DETAILS";
         }
         List<String> extraFields = plan.extraFields().stream()
-                .filter(GoogleAiBillRepository.EXTRA_COLUMNS::containsKey)
+                .filter(AiModelBillRepository.EXTRA_COLUMNS::containsKey)
                 .distinct()
                 .toList();
         if (extraFields.size() != plan.extraFields().size()) {
@@ -302,7 +310,7 @@ public class GoogleAiSqlService {
         }
 
         // Turn the names the user typed into the IDs stored in the table.
-        GoogleAiBillRepository.Catalog catalog = repository.catalog();
+        AiModelBillRepository.Catalog catalog = repository.catalog();
         record Lookup(String field, String label, String column, String typed, Map<Object, String> names) { }
         List<Lookup> requested = List.of(
                 new Lookup("executingDepartment", "executing department", "executing_dept_id", plan.executingDepartment(), catalog.executingDepartments()),
@@ -348,7 +356,7 @@ public class GoogleAiSqlService {
 
         int offset = page * pageSize;
         int limit = plan.topN() == null ? pageSize : Math.max(0, Math.min(pageSize, plan.topN() - offset));
-        GoogleAiBillRepository.Result result =
+        AiModelBillRepository.Result result =
                 repository.find(plan, lookups, yearStart, today, limit, offset, audit);
         List<Map<String, Object>> rows = result.rows();
         long total = result.total();
@@ -381,8 +389,8 @@ public class GoogleAiSqlService {
         summary.put("followUps", followUps);
         summary.put("queryState", objectMapper.valueToTree(plan));
 
-        AiResponseType type = view.equals("SUMMARY") ? AiResponseType.SUMMARY
-                : chart != null ? AiResponseType.valueOf(chart) : AiResponseType.TABLE;
+        AiModelChatResponseType type = view.equals("SUMMARY") ? AiModelChatResponseType.SUMMARY
+                : chart != null ? AiModelChatResponseType.valueOf(chart) : AiModelChatResponseType.TABLE;
         String title = view.equals("SUMMARY") ? "Works Bills Summary"
                 : view.equals("GROUPED")
                 ? "Works Bills by " + String.join(" and ", groupBy).toLowerCase().replace('_', ' ')
@@ -391,16 +399,16 @@ public class GoogleAiSqlService {
         audit.put("row_count", rows.size());
         audit.put("total_records", total);
         audit.put("status", empty ? "EMPTY" : "OK");
-        return new AiResponse(conversationId, type, title, message, rows, summary,
-                new AiResponse.Pagination(page, pageSize, total, hasNext),
-                new AiResponse.QueryMetadata(view, "BILL",
+        return new AiModelChatResponse(conversationId, type, title, message, rows, summary,
+                new AiModelChatResponse.Pagination(page, pageSize, total, hasNext),
+                new AiModelChatResponse.QueryMetadata(view, "BILL",
                         plan.status() == null ? List.of() : List.of(plan.status()),
                         groupBy, plan.fromDate(), plan.toDate()),
                 List.of(), true);
     }
 
     /** pendingField and choices are set when the user has to pick which name was meant. */
-    private AiResponse clarification(String conversationId, BillPlan plan, String message, String pendingField,
+    private AiModelChatResponse clarification(String conversationId, BillPlan plan, String message, String pendingField,
                                      List<String> choices, Map<String, Object> audit) {
         audit.put("status", "CLARIFICATION");
         Map<String, Object> summary = new LinkedHashMap<>();
@@ -411,9 +419,9 @@ public class GoogleAiSqlService {
             choices.forEach(queryState.putArray("choices")::add);
         }
         summary.put("queryState", queryState);
-        return new AiResponse(conversationId, AiResponseType.CLARIFICATION, "Clarification required", message,
+        return new AiModelChatResponse(conversationId, AiModelChatResponseType.CLARIFICATION, "Clarification required", message,
                 null, summary, null,
-                new AiResponse.QueryMetadata("CLARIFICATION", "BILL", List.of(), List.of(), null, null),
+                new AiModelChatResponse.QueryMetadata("CLARIFICATION", "BILL", List.of(), List.of(), null, null),
                 List.of(), true);
     }
 

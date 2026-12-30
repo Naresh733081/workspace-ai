@@ -1,11 +1,11 @@
-package com.example.workspace.ai.ai;
+package com.example.workspace.ai.ai.model;
 
 import java.util.List;
 import java.util.Map;
 
-public record AiResponse(
+public record AiModelChatResponse(
         String conversationId,
-        AiResponseType responseType,
+        AiModelChatResponseType responseType,
         String title,
         String message,
         Object data,

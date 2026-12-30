@@ -1,10 +1,8 @@
 package com.example.workspace.ai.ai.model;
 
-import com.example.workspace.ai.ai.AiChatRequest;
-import com.example.workspace.ai.ai.AiResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -13,16 +11,16 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/ai/model")
-@ConditionalOnProperty(name = "app.ai.model.enabled", havingValue = "true")
-public class GoogleAiSqlController {
-    private final GoogleAiSqlService service;
+@ConditionalOnExpression("'${app.ai.model.enabled:false}' == 'true' && ('${app.ai.model.provider:google}' == 'google' || '${app.ai.model.provider:google}' == 'ollama')")
+public class AiModelChatController {
+    private final AiModelChatService service;
 
-    public GoogleAiSqlController(GoogleAiSqlService service) {
+    public AiModelChatController(AiModelChatService service) {
         this.service = service;
     }
 
     @PostMapping("/chat")
-    public ResponseEntity<AiResponse> chat(@Valid @RequestBody AiChatRequest request,
+    public ResponseEntity<AiModelChatResponse> chat(@Valid @RequestBody AiModelChatRequest request,
                                            HttpServletRequest httpRequest) {
         return ResponseEntity.ok(service.answer(request, httpRequest));
     }

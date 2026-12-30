@@ -20,7 +20,7 @@ import java.util.Objects;
 
 @Repository
 @ConditionalOnProperty(name = "app.ai.model.enabled", havingValue = "true")
-public class GoogleAiBillRepository {
+public class AiModelBillRepository {
     private static final String TABLE = "works.nidhi_wms_dashboard_pr_bill";
 
     private static final String BASE_COLUMNS = """
@@ -60,9 +60,9 @@ public class GoogleAiBillRepository {
             COALESCE(SUM(total_deduction), 0) AS "totalDeduction",
             COALESCE(SUM(net_amount), 0) AS "netAmount",
             COUNT(*) FILTER (WHERE paid_status = 'Paid') AS "paidCount",
-            COALESCE(SUM(net_amount) FILTER (WHERE paid_status = 'Paid'), 0) AS "paidNetAmount",
+            COALESCE(SUM(gross_amount) FILTER (WHERE paid_status = 'Paid'), 0) AS "paidGrossAmount",
             COUNT(*) FILTER (WHERE paid_status = 'Approved Not paid') AS "unpaidCount",
-            COALESCE(SUM(net_amount) FILTER (WHERE paid_status = 'Approved Not paid'), 0) AS "unpaidNetAmount"
+            COALESCE(SUM(gross_amount) FILTER (WHERE paid_status = 'Approved Not paid'), 0) AS "unpaidGrossAmount"
             """;
 
     /** Names that exist in the table, keyed by the value used to filter. */
@@ -77,7 +77,7 @@ public class GoogleAiBillRepository {
     private Catalog catalog;
     private Instant catalogLoadedAt;
 
-    public GoogleAiBillRepository(DataSource dataSource, AiModelProperties properties) {
+    public AiModelBillRepository(DataSource dataSource, AiModelProperties properties) {
         JdbcTemplate template = new JdbcTemplate(dataSource);
         template.setQueryTimeout(Math.max(1, properties.statementTimeoutMs() / 1000));
         this.jdbc = new NamedParameterJdbcTemplate(template);

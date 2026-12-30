@@ -1,4 +1,4 @@
-package com.example.workspace.ai.ai;
+package com.example.workspace.ai.ai.model;
 
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -9,11 +9,11 @@ import org.springframework.web.client.RestClient;
 import java.net.http.HttpClient;
 
 @Configuration
-@EnableConfigurationProperties(OllamaProperties.class)
-public class OllamaConfig {
+@EnableConfigurationProperties(OllamaModelProperties.class)
+public class OllamaModelConfig {
 
     @Bean
-    RestClient ollamaRestClient(RestClient.Builder builder, OllamaProperties properties) {
+    RestClient ollamaRestClient(RestClient.Builder builder, OllamaModelProperties properties) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(properties.connectTimeout())
                 .build();

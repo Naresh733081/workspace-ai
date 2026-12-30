@@ -7,6 +7,7 @@ import java.time.Duration;
 @ConfigurationProperties(prefix = "app.ai.model")
 public record AiModelProperties(
         boolean enabled,
+        String provider,
         String apiKey,
         String model,
         String baseUrl,
